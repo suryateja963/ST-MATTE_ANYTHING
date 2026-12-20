@@ -31,7 +31,8 @@ This is the single plan. It was written on 20 December 2026.
 | Smoke test (Step 1) | Passes on GPU and CPU |
 | Node design spike (Step 2) | Passes in terminal mode and the normal window. A click by hand is still to do |
 | Queue (Step 6): one solve at a time | Passes its tests |
-| Command line tool, install (Steps 7 and 8) | Not started |
+| Command line tool (Step 7) | Passes its tests |
+| Install and real shot test (Step 8) | Not started |
 
 ## Limits that shape the design
 
@@ -126,8 +127,8 @@ The node only renders the plate and masks and reads the mattes, with no button c
 | `nuke/menu.py` | Menu entry | Done |
 | `worker/ma2_worker.py` | Runs the model | Done |
 | `worker/ma2_queue.py` | Runs jobs one at a time | Done |
-| `worker/ma2_batch.py` | Command line tool | New |
-| `tests/` | Smoke and feature tests | Done up to Step 6 |
+| `worker/ma2_batch.py` | Command line tool | Done |
+| `tests/` | Smoke and feature tests | Done up to Step 7 |
 
 ## Behaviour that must survive the rewrite
 
@@ -233,7 +234,9 @@ Tests: `tests/queue_test.py`. Findings:
 - One test run lost two waiting jobs without a message. The cause was not found and it did not happen again in four repeats. The queue now keeps a job whose files it cannot read, retries, and logs why in `queue_log.txt`.
 
 ### 7. Command line tool
-- [ ] Two shot folders run from one command with Nuke closed.
+- [x] Two shot folders run from one command with Nuke closed.
+
+Tests: `tests/batch_test.py`, on PNG plates and on linear EXR plates above HD. EXR frames are read as linear unless `--colorspace` says otherwise, PNG and JPG as sRGB.
 
 ### 8. Install and test on a real shot
 Add to `~/.nuke/init.py`:

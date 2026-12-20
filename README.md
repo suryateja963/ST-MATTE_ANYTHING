@@ -7,7 +7,7 @@
 - **Works:** the worker (`worker/ma2_worker.py`): several people, correction masks, EXR output and LogC3 or linear input. Its job file format is described at the top of the script.
 - **Works:** the Nuke node (`nuke/MatAnyone2.gizmo`) solves from inside Nuke and loads the mattes into channels.
 - **Works:** a job queue (`worker/ma2_queue.py`), so solves from several nodes run one at a time, even after Nuke is closed.
-- **Not built yet:** the command line batch tool.
+- **Works:** a command line tool that solves shot folders without Nuke, at full plate size.
 
 See [PLAN.md](PLAN.md) for what is being built.
 
@@ -35,6 +35,21 @@ nuke.pluginAddPath("<your path>/ST-MATTE_ANYTHING/nuke")
 
 The alpha holds everyone, and `matte.<name>` holds each person.
 
+## Use it without Nuke
+
+Each shot is a folder:
+
+```
+shots/sh010/frames/sh010.1001.exr          (or .png, .jpg)
+shots/sh010/masks/person_anna.1001.png     person and frame come from the name
+```
+
+```powershell
+venv\Scripts\python.exe worker\ma2_batch.py shots\sh010 shots\sh020
+```
+
+Mattes are written to `shots/sh010/matte/`. EXR frames are read as linear; for ARRI LogC3 add `--colorspace logc3`.
+
 ## Test
 
 Run the worker on the sample clip:
@@ -51,6 +66,7 @@ Run the tests:
 venv\Scripts\python.exe tests\smoke_test.py
 venv\Scripts\python.exe tests\worker_test.py
 venv\Scripts\python.exe tests\queue_test.py
+venv\Scripts\python.exe tests\batch_test.py
 venv\Scripts\python.exe tests\node_test.py
 venv\Scripts\python.exe tests\button_test.py
 ```
