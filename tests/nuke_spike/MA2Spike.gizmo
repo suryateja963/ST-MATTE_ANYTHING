@@ -1,0 +1,37 @@
+Gizmo {
+ inputs 2
+ addUserKnob {20 User l Spike}
+ addUserKnob {22 run l "Run checks" T "import ma2_spike; ma2_spike.run(nuke.thisNode())" +STARTLINE}
+ addUserKnob {1 work l "work folder"}
+}
+ Input {
+  inputs 0
+  name masks
+  number 1
+ }
+ Expression {
+  expr0 a
+  expr1 a
+  expr2 a
+  name Pick
+ }
+ Write {
+  file_type png
+  datatype "16 bit"
+  raw true
+  create_directories true
+  name WriteMask
+ }
+ Read {
+  inputs 0
+  raw true
+  name ReadMatte
+ }
+ Input {
+  inputs 0
+  name src
+ }
+ Output {
+  name Output1
+ }
+end_group

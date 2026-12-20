@@ -84,6 +84,8 @@ def internal_size(h, w, max_size):
 
 def main():
     a = parse_args()
+    if a.device == "cpu":  # parts of matanyone2 pick a GPU by themselves, so hide it
+        os.environ["CUDA_VISIBLE_DEVICES"] = "-1"
     from matanyone2.inference.inference_core import InferenceCore
     from matanyone2.utils.get_default_model import get_matanyone2_model
     from matanyone2.utils.download_util import load_file_from_url

@@ -26,7 +26,9 @@ This is the single plan. It was written on 20 December 2026.
 | Worker: one person, one mask on any frame | Works on an RTX 5060 Laptop (8 GB) |
 | Installer, pinned versions, portable paths | Done |
 | Live-action test: 96 HD frames at 900 | 27.6 s, 2.7 GB of GPU memory, one rough mask |
-| Nuke node built by Python | **Fails in Non-commercial.** To be replaced in Step 2 |
+| Nuke node built by Python | **Fails in Non-commercial.** To be replaced by a `.gizmo` in Step 4 |
+| Smoke test (Step 1) | Passes on GPU and CPU |
+| Node design spike (Step 2) | Passes in terminal mode and the normal window. A click by hand is still to do |
 | Everything else below | Not started |
 
 ## Limits that shape the design
@@ -154,17 +156,20 @@ Each step ends with checks that must pass before the next starts.
 ### 1. Test harness
 Turn the manual tests into `tests/smoke_test.py`, using the sample clip in `MatAnyone2/inputs`.
 
-- [ ] One command runs the worker and applies the output, reference and stability thresholds.
-- [ ] The same command has a CPU option.
+- [x] One command runs the worker and applies the output, reference and stability thresholds: `tests/smoke_test.py`.
+- [x] The same command has a CPU option: `--cpu`.
 
 ### 2. Prove the node design in Nuke's normal window
 The riskiest part, so it comes first. Build a minimal `.gizmo` as plain text (saving from Non-commercial encrypts it) with one button, one inner Write and one inner Read.
 
-- [ ] Loads in a script with more than 20 nodes.
-- [ ] Counts the node lookups each button uses. Budget: 8 per button.
-- [ ] The button works repeatedly without hitting the lookup limit.
-- [ ] Lists the mask layers on its input.
-- [ ] Reads a multichannel EXR written outside Nuke.
+- [x] Loads in a script with more than 20 nodes.
+- [x] Counts the node lookups each button uses. Budget: 8 per button.
+- [ ] A click by hand works (`tests/nuke_spike/run_spike.py --open`).
+
+Findings: a button press has a limit of 10 lookups. Fetching the node's own inputs and the nodes inside the gizmo did not count against it, and neither did fetching a node Python still holds. Nuke writes the matte channel `A` as `rgba.alpha`.
+- [x] The button works repeatedly without hitting the lookup limit.
+- [x] Lists the mask layers on its input.
+- [x] Reads a multichannel EXR written outside Nuke.
 
 If any of these fails, use the fallback design or revise the plan before going on.
 
