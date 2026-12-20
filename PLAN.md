@@ -295,3 +295,4 @@ Findings: ONNX is not faster and uses more GPU memory, so there is no reason to 
 - [x] `ma2_batch.py` now accepts `.tif` / `.tiff` plates.
 - [x] The worker reads EXR plates whose colour channels are named `r/g/b`, `red/green/blue`, `rgba.red...`, or grouped such as `ViewLayer.Combined`.
 - A reported failure on shot names with digits (for example `SHOT-112.1001.exr`) could not be reproduced: the frame-name pattern parses it. Not changed.
+- [x] The model file is checked against a pinned SHA-256 before it is loaded (it is a Python pickle); a file passed with `--ckpt` is not checked. An empty `cache_root` already means `~/matanyone2_cache`; the shipped config keeps `C:/matanyone2_cache` by choice. Not done, on purpose: Linux/macOS installers (the queue uses Windows file locking), CI (free runners have no GPU), file permission bits (no effect on Windows).

@@ -63,6 +63,26 @@ def test_planning():
     check("planning: every frame's weights add up to 1", ok)
 
 
+def test_checksum():
+    good = os.path.join(ROOT, "worker", "pretrained_models", "matanyone2.pth")
+    try:
+        ma2_worker.check_checksum(good)
+        ok = True
+    except ma2_worker.JobError:
+        ok = False
+    check("model file: the installed matanyone2.pth passes the SHA-256 check", ok)
+    with tempfile.TemporaryDirectory() as d:
+        fake = os.path.join(d, "x.pth")
+        with open(fake, "wb") as f:
+            f.write(b"not the model")
+        try:
+            ma2_worker.check_checksum(fake)
+            refused = False
+        except ma2_worker.JobError:
+            refused = True
+    check("model file: a different file is refused", refused)
+
+
 def test_colour():
     grey = ma2_worker.to_srgb(np.full((1, 1, 3), 0.391, np.float32), "logc3")[0, 0]
     check("colour: LogC3 18% grey lands near sRGB 0.46", bool(np.all(np.abs(grey - 0.46) < 0.01)), str(grey.round(3)))
@@ -249,6 +269,7 @@ def test_watermark(folder):
 def main():
     test_planning()
     test_colour()
+    test_checksum()
     with tempfile.TemporaryDirectory() as root:
         for test in (test_two_people, test_correction_masks, test_exr_input, test_failures,
                      test_skip_empty_masks, test_cancel, test_watermark):

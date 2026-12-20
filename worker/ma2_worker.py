@@ -52,6 +52,7 @@ DEFAULTS = {"max_size": 720, "warmup": 10, "erode": 10, "dilate": 10, "blend": 8
             "skip_empty_masks": False, "cancel_file": None, "backend": "torch", "onnx_dir": None, "watermark": None}
 COLORSPACES = ("srgb", "linear", "logc3")
 CKPT_URL = "https://github.com/pq-yang/MatAnyone2/releases/download/v1.0.0/matanyone2.pth"
+CKPT_SHA256 = "5e9821e4087231427376b437c85bb6e072b41e582314f06fd524f75bc4af5914"  # a .pth file is a pickle: only load the known one
 
 
 class JobError(Exception):
@@ -188,6 +189,18 @@ def to_srgb(rgb, colorspace):
         lin = np.where(rgb > e * cut + f, (np.power(10.0, (rgb - d) / c) - b) / a, (rgb - f) / e)
         return linear_to_srgb(lin.astype(np.float32) @ AWG3_TO_709.T).astype(np.float32)
     return np.clip(rgb, 0, 1).astype(np.float32)
+
+
+def check_checksum(path):
+    """Refuse a model file that is not the one this plugin was tested with (it is loaded as a Python pickle)."""
+    import hashlib
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            digest.update(block)
+    if digest.hexdigest() != CKPT_SHA256:
+        raise JobError("%s is not the expected matanyone2.pth (SHA-256 differs). Delete it and run again to download it, "
+                       "or pass your own file with --ckpt." % path)
 
 
 def read_frame(path, colorspace="srgb"):
@@ -423,6 +436,7 @@ def solve(job, masks, size, internal, out_size, out_dir, work_dir):
         if not ckpt or not os.path.isfile(ckpt):
             ckpt = load_file_from_url(CKPT_URL, os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                                              "pretrained_models"))
+            check_checksum(ckpt)
         model = get_matanyone2_model(ckpt, device)
 
     (H, W), (h, w), (out_h, out_w) = size, internal, out_size
