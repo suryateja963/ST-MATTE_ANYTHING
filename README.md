@@ -5,7 +5,8 @@
 ## Status: work in progress
 
 - **Works:** the worker (`worker/ma2_worker.py`): several people, correction masks, EXR output and LogC3 or linear input. Its job file format is described at the top of the script.
-- **Does not work yet:** the Nuke node in Nuke Non-commercial, because of its Python node limit.
+- **Works:** the Nuke node (`nuke/MatAnyone2.gizmo`) loads mattes into channels.
+- **Does not work yet:** solving from inside Nuke. The node has no buttons yet.
 
 See [PLAN.md](PLAN.md) for what is being built.
 
@@ -32,6 +33,7 @@ Run the tests:
 ```powershell
 venv\Scripts\python.exe tests\smoke_test.py
 venv\Scripts\python.exe tests\worker_test.py
+venv\Scripts\python.exe tests\node_test.py
 ```
 
 ## License

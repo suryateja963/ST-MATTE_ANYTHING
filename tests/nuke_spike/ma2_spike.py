@@ -41,7 +41,7 @@ def run(node):
             read = nuke.toNode("ReadMatte")                      # lookup
         for layer in layers:                                     # one Write, any number of people
             for i in range(3):
-                pick["expr%d" % i].setValue(layer + ".a")
+                pick["expr%d" % i].setValue(layer + ".alpha")
             write["file"].setValue("%s/mask/%s.1001.png" % (work, layer))
             nuke.execute(write, 1001, 1001)
             out.append("wrote=%s" % os.path.isfile("%s/mask/%s.1001.png" % (work, layer)))

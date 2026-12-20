@@ -51,7 +51,7 @@ Command line tool --> same job folders and queue, no Nuke needed
 ```
 
 ### Masks
-- One layer per person, named `person_<name>`, with the mask in its `.a` channel. `<name>` is letters and digits only.
+- One layer per person, named `person_<name>`, with the mask in its alpha channel (`person_<name>.a` in a Roto, shown by Nuke as `person_<name>.alpha`). `<name>` is letters and digits only.
 - With no `person_` layers, the plain alpha is one person called `person`.
 - With `person_` layers present, the plain alpha is ignored.
 - A person with no mask pixels on any of their mask frames stops the solve with a message.
@@ -64,15 +64,16 @@ One EXR per frame, 16-bit half float, written with `OpenEXR` (pinned in `require
 | Stage | Size |
 |---|---|
 | Solve | Short side as chosen (default 900), never above the plate |
-| Output from Nuke | The plate, or scaled to fit 1920x1080 if larger |
+| Mattes solved from Nuke | The plate, or scaled to fit 1920x1080 if larger |
+| Node output | The plate at its own size, with the mattes scaled up to match |
 | Output from the command line | Full plate size |
 
 The worker does the upscale back to output size.
 
 ### Colour
-- In Nuke, the plate is written through an sRGB Write. A "plate colour" menu covers plates that Nuke has not already converted: as read (default), ARRI LogC3, or linear.
+- In Nuke, the plate is written through an sRGB Write. A "plate colour" menu covers plates still LogC3 encoded in Nuke: as read by Nuke (default), or ARRI LogC3, which is written raw and converted by the worker. Linear plates need no option, because Nuke's Write converts them.
 - The command line tool takes `--colorspace srgb|linear|logc3`.
-- Both use the same conversion code in the worker or an equivalent Nuke node, and Step 4 compares them.
+- LogC3 is converted by the same worker code for both.
 
 ### Correction masks
 For each person, with masks on frames `a` and `b`:
@@ -118,9 +119,9 @@ The node only renders the plate and masks and reads the mattes, with no button c
 
 | File | Job | State |
 |---|---|---|
-| `nuke/MatAnyone2.gizmo` | The node | New |
+| `nuke/MatAnyone2.gizmo` | The node | Built (no buttons yet) |
 | `nuke/matanyone2_nuke.py` | Button actions | Rewrite |
-| `nuke/menu.py` | Menu entry | Small edit |
+| `nuke/menu.py` | Menu entry | Done |
 | `worker/ma2_worker.py` | Runs the model | Extend |
 | `worker/ma2_queue.py` | Runs jobs one at a time | New |
 | `worker/ma2_batch.py` | Command line tool | New |
@@ -188,8 +189,13 @@ Tests: `tests/worker_test.py`. Two people were tested with the sample clip besid
 ### 4. The full node
 Inputs `src` and `masks`; scale-down to HD for larger plates; a pass-through until a result is loaded.
 
-- [ ] An unsolved node leaves the plate unchanged.
-- [ ] Each person's matte appears in its own channel, and the combined alpha is correct.
+- [x] An unsolved node leaves the plate unchanged.
+- [x] Each person's matte appears in its own channel, and the combined alpha is correct.
+
+Tests: `tests/node_test.py`, in terminal mode with mattes made by the test. Findings:
+- Copying all channels adds the mattes without naming their layer in the gizmo.
+- Python must read the mask input's channels before the first mask render, or Nuke does not know the layer yet. Step 5 must do this.
+- Nuke Non-commercial will not render the node output of a plate above HD without a Reformat after it.
 
 ### 5. Buttons
 

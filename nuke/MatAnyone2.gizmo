@@ -1,0 +1,105 @@
+Gizmo {
+ inputs 2
+ addUserKnob {20 ma2 l MatAnyone2}
+ addUserKnob {3 first l "frame range"}
+ addUserKnob {3 last l "" -STARTLINE}
+ addUserKnob {4 max_size l "process size" t "Short side the network sees. 900 is the practical maximum on an 8 GB GPU." M {480 720 900 1080 full}}
+ max_size 900
+ addUserKnob {4 plate_colour l "plate colour" t "Leave as read unless the pixels in Nuke are still LogC3 encoded (Read set to raw)." M {"as read by Nuke" "ARRI LogC3 (not converted)"}}
+ addUserKnob {3 warmup}
+ warmup 10
+ addUserKnob {3 erode l "mask erode"}
+ erode 10
+ addUserKnob {3 dilate l "mask dilate"}
+ dilate 10
+ addUserKnob {3 blend l "mask blend" t "Frames used to crossfade between correction masks."}
+ blend 8
+ addUserKnob {26 div1 l ""}
+ addUserKnob {2 matte_file l "matte files"}
+ addUserKnob {6 loaded l "show mattes" +STARTLINE}
+ addUserKnob {6 premult l premultiply +STARTLINE}
+}
+ Input {
+  inputs 0
+  name masks
+  number 1
+ }
+ Reformat {
+  type "to box"
+  box_width {{"rint(src.width * min(1, min(1920 / src.width, 1080 / src.height)))"}}
+  box_height {{"rint(src.height * min(1, min(1920 / src.width, 1080 / src.height)))"}}
+  box_fixed true
+  resize distort
+  name FitMasks
+ }
+ Expression {
+  expr0 a
+  expr1 a
+  expr2 a
+  name Pick
+ }
+ Write {
+  file_type png
+  datatype "16 bit"
+  raw true
+  create_directories true
+  name WriteMask
+ }
+ Input {
+  inputs 0
+  name src
+ }
+set SRC [stack 0]
+ Reformat {
+  type "to box"
+  box_width {{"rint(src.width * min(1, min(1920 / src.width, 1080 / src.height)))"}}
+  box_height {{"rint(src.height * min(1, min(1920 / src.width, 1080 / src.height)))"}}
+  box_fixed true
+  resize distort
+  name FitHD
+ }
+ Write {
+  file_type png
+  datatype "16 bit"
+  colorspace sRGB
+  raw {{parent.plate_colour}}
+  create_directories true
+  name WriteSrc
+ }
+ Read {
+  inputs 0
+  file "\[value parent.matte_file]"
+  first {{parent.first}}
+  last {{parent.last}}
+  raw true
+  on_error black
+  name ReadMatte
+ }
+ Reformat {
+  type "to box"
+  box_width {{src.width}}
+  box_height {{src.height}}
+  box_fixed true
+  resize distort
+  name MatteToPlate
+ }
+push $SRC
+ Copy {
+  inputs 2
+  channels all
+  name CopyMattes
+ }
+ Premult {
+  disable {{!parent.premult}}
+  name Premultiply
+ }
+push $SRC
+ Switch {
+  inputs 2
+  which {{parent.loaded}}
+  name ShowMattes
+ }
+ Output {
+  name Output1
+ }
+end_group
