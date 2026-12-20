@@ -22,6 +22,12 @@ job.json (paths are relative to the folder holding it):
 
 Optional: "backend": "onnx" runs the network in ONNX Runtime instead of PyTorch (see requirements-onnx.txt and
 ma2_export_onnx.py); "onnx_dir" says where the models are. PyTorch is the default.
+
+Optional: "watermark": {"text": "MY STUDIO", "corner": "bottom-right", "size": 0.03, "opacity": 0.6,
+"preview": false, "on_matte": false}. Every EXR always carries the tool's name in its header. With a
+watermark text, the header also carries the text; "preview": true also writes grey pictures of the matte with
+the text drawn on them to <out folder>/preview/; "on_matte": true draws the text into the matte pixels too
+(this changes the alpha, so it is off by default).
 """
 import argparse
 import collections
@@ -39,10 +45,11 @@ import torch
 import OpenEXR
 
 import ma2_queue
+import ma2_watermark
 
 DEFAULTS = {"max_size": 720, "warmup": 10, "erode": 10, "dilate": 10, "blend": 8,
             "colorspace": "srgb", "out_size": None, "ckpt": None, "device": "auto", "fp16": True,
-            "skip_empty_masks": False, "cancel_file": None, "backend": "torch", "onnx_dir": None}
+            "skip_empty_masks": False, "cancel_file": None, "backend": "torch", "onnx_dir": None, "watermark": None}
 COLORSPACES = ("srgb", "linear", "logc3")
 CKPT_URL = "https://github.com/pq-yang/MatAnyone2/releases/download/v1.0.0/matanyone2.pth"
 
@@ -75,6 +82,7 @@ def parse_args(argv=None):
     p.add_argument("--colorspace", default="srgb", choices=COLORSPACES, help="colour space of the input frames")
     p.add_argument("--device", default=None, help="auto | cuda | cpu")
     p.add_argument("--no-fp16", action="store_true", help="disable autocast (more VRAM, slower)")
+    p.add_argument("--watermark", help="text to put in the EXR header (and the previews, if asked)")
     p.add_argument("--backend", choices=("torch", "onnx"), help="run the network with PyTorch (default) or ONNX Runtime")
     a = p.parse_args(argv)
     if not a.job:
@@ -107,8 +115,14 @@ def load_job(a):
         job["device"] = a.device
     if a.backend:
         job["backend"] = a.backend
+    if a.watermark:
+        job["watermark"] = a.watermark
     if job["backend"] not in ("torch", "onnx"):
         raise JobError("backend must be torch or onnx")
+    try:
+        ma2_watermark.settings(job["watermark"])
+    except (ValueError, TypeError) as e:
+        raise JobError("bad watermark setting: %s" % e)
     job["onnx_dir"] = job["onnx_dir"] or os.path.join(os.path.dirname(os.path.abspath(__file__)), "onnx_models")
 
     def absolute(path):
@@ -188,7 +202,21 @@ def read_frame(path, colorspace="srgb"):
             elif all(c in channels for c in "RGB"):
                 img = np.stack([channels[c].pixels for c in "RGB"], axis=-1)
             else:
-                raise JobError("no R, G, B channels in %s" % path)
+                # names like "rgba.red", "ViewLayer.Combined.R", or lower case r/g/b
+                found = {}
+                for name in channels:
+                    tail = name.rsplit(".", 1)[-1].lower()
+                    key = {"r": "R", "red": "R", "g": "G", "green": "G", "b": "B", "blue": "B"}.get(tail)
+                    if key and (key not in found or name.count(".") < found[key].count(".")):
+                        found[key] = name
+                grouped = [n for n in channels if channels[n].pixels.ndim == 3 and channels[n].pixels.shape[-1] >= 3]
+                if len(found) < 3 and grouped:
+                    found = None
+                    img = channels[min(grouped, key=lambda n: n.count("."))].pixels[..., :3]
+                elif len(found) < 3:
+                    raise JobError("no R, G, B channels in %s (has: %s)" % (path, ", ".join(channels)))
+                if found:
+                    img = np.stack([channels[found[c]].pixels for c in "RGB"], axis=-1)
             img = img.astype(np.float32)
     else:
         img = cv2.imread(path, cv2.IMREAD_UNCHANGED)
@@ -235,9 +263,10 @@ def write_png16(path, values):
     commit(tmp, path)
 
 
-def write_exr(path, channels):
+def write_exr(path, channels, credit=None):
     tmp = path[:-4] + ".tmp.exr"
-    header = {"compression": OpenEXR.ZIP_COMPRESSION, "type": OpenEXR.scanlineimage}
+    header = {"compression": OpenEXR.ZIP_COMPRESSION, "type": OpenEXR.scanlineimage,
+              "comments": credit or ma2_watermark.CREDIT}
     with OpenEXR.File(header, {k: v.astype(np.float16) for k, v in channels.items()}) as f:
         f.write(tmp)
     commit(tmp, path)
@@ -472,6 +501,12 @@ def solve(job, masks, size, internal, out_size, out_dir, work_dir):
                 torch.cuda.empty_cache()
 
     as_exr = job["out"].lower().endswith(".exr")
+    wm = ma2_watermark.settings(job["watermark"])
+    stamp = ma2_watermark.make_stamp(wm, out_h, out_w) if wm else None
+    credit = "%s | %s" % (ma2_watermark.CREDIT, wm["text"]) if wm else None
+    preview_dir = os.path.join(os.path.dirname(job["out"]), "preview") if wm and wm["preview"] else None
+    if preview_dir:
+        os.makedirs(preview_dir, exist_ok=True)
     for f in range(job["first"], job["last"] + 1):
         check_cancelled(job)
         mattes = []
@@ -483,10 +518,17 @@ def solve(job, masks, size, internal, out_size, out_dir, work_dir):
             if (h, w) != (out_h, out_w):
                 alpha = cv2.resize(alpha, (out_w, out_h), interpolation=cv2.INTER_LINEAR)
             mattes.append(alpha)
+        if preview_dir:
+            shown = ma2_watermark.preview_image(np.max(np.stack(mattes), axis=0), stamp)
+            name = os.path.join(preview_dir, "preview." + os.path.basename(job["out"] % f).split(".", 1)[1].rsplit(".", 1)[0] + ".png")
+            if not cv2.imwrite(name, shown):
+                raise JobError("could not write %s (disk full?)" % name)
+        if wm and wm["on_matte"]:
+            mattes = [ma2_watermark.apply_to_matte(m, stamp) for m in mattes]
         if as_exr:
             channels = {"matte.%s" % p["name"]: m for p, m in zip(people, mattes)}
             channels["A"] = np.max(np.stack(mattes), axis=0)
-            write_exr(job["out"] % f, channels)
+            write_exr(job["out"] % f, channels, credit)
         else:
             write_png16(job["out"] % f, mattes[0])
         done += 1

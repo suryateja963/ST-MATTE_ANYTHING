@@ -54,7 +54,7 @@ The alpha holds everyone, and `matte.<name>` holds each person.
 Each shot is a folder:
 
 ```
-shots/sh010/frames/sh010.1001.exr          (or .png, .jpg)
+shots/sh010/frames/sh010.1001.exr          (or .png, .jpg, .tif)
 shots/sh010/masks/person_anna.1001.png     person and frame come from the name
 ```
 
@@ -85,6 +85,10 @@ venv\Scripts\python.exe tests\node_test.py
 venv\Scripts\python.exe tests\button_test.py
 venv\Scripts\python.exe tests\onnx_test.py   # only after the ONNX setup below
 ```
+
+## Watermark
+
+Every EXR carries the tool's name in its header. With watermark text set (Nuke node knob, or `--watermark TEXT` on the command line) the text goes in the header too, which leaves the pixels alone. `--watermark-preview` also writes grey pictures of the matte with the text in the corner to `matte/preview/`. `--watermark-on-matte` (the node's "draw into matte pixels") draws the text into the alpha itself, which changes the data, so it is off by default.
 
 ## ONNX backend (optional)
 

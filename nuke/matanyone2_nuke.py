@@ -182,6 +182,11 @@ def _solve(node):
         "out_size": [out_w, out_h],
         "skip_empty_masks": True, "cancel_file": "cancel",
     }
+    mark = str(node["wm_text"].value()).strip()
+    if mark:
+        corners = ("bottom-right", "bottom-left", "top-right", "top-left")
+        job["watermark"] = {"text": mark, "corner": corners[int(node["wm_corner"].getValue())],
+                            "on_matte": bool(node["wm_matte"].value())}
     with open(job_dir + "/job.json", "w") as f:
         json.dump(job, f, indent=1)
     node["job_dir"].setValue(job_dir)

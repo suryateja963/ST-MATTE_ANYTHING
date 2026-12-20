@@ -5,7 +5,7 @@ the full size of the plate.
   venv\\Scripts\\python.exe worker\\ma2_batch.py shots\\sh010 shots\\sh020
 
 A shot folder:
-  frames/<name>.1001.exr        the plate (.exr, .png or .jpg), one file per frame
+  frames/<name>.1001.exr        the plate (.exr, .png, .jpg or .tif), one file per frame
   masks/person_<name>.1001.png  a mask: the file name gives the person and the frame
   matte/matte.1001.exr          the result: matte.<name> for each person, and A
 
@@ -23,7 +23,7 @@ import ma2_queue
 
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CONFIG_PATH = os.path.join(ROOT_DIR, "nuke", "matanyone2_config.json")
-FRAME = re.compile(r"^(.*?)(\d+)\.(exr|png|jpg|jpeg)$", re.IGNORECASE)
+FRAME = re.compile(r"^(.*?)(\d+)\.(exr|png|jpg|jpeg|tif|tiff)$", re.IGNORECASE)
 MASK = re.compile(r"^person_([A-Za-z0-9]+)\.(\d+)\.png$", re.IGNORECASE)
 
 
@@ -86,6 +86,9 @@ def make_job(shot, a):
     job = {"frames": pattern, "first": first, "last": last, "out": "matte/matte.%04d.exr",
            "people": find_people(shot), "max_size": a.max_size, "warmup": a.warmup, "erode": a.erode,
            "dilate": a.dilate, "blend": a.blend, "colorspace": colorspace, "cancel_file": "cancel"}
+    if a.watermark:
+        job["watermark"] = {"text": a.watermark, "corner": a.watermark_corner, "preview": a.watermark_preview,
+                            "on_matte": a.watermark_on_matte}
     path = os.path.join(shot, "job.json")
     with open(path, "w") as f:
         json.dump(job, f, indent=1)
@@ -125,6 +128,10 @@ def main():
     p.add_argument("--warmup", type=int, default=10)
     p.add_argument("--erode", type=int, default=10)
     p.add_argument("--dilate", type=int, default=10)
+    p.add_argument("--watermark", help="text to mark the output with (always in the EXR header)")
+    p.add_argument("--watermark-corner", default="bottom-right", choices=("bottom-right", "bottom-left", "top-right", "top-left"))
+    p.add_argument("--watermark-preview", action="store_true", help="also write matte/preview/ pictures with the text drawn on them")
+    p.add_argument("--watermark-on-matte", action="store_true", help="draw the text into the matte pixels too (changes the alpha)")
     p.add_argument("--blend", type=int, default=8, help="crossfade length between correction masks")
     a = p.parse_args()
 

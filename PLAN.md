@@ -289,3 +289,9 @@ MatAnyone2 keeps a memory of earlier frames whose size changes as the shot goes 
 | On CPU, 480 p, per frame | not measured | 2.1 s |
 
 Findings: ONNX is not faster and uses more GPU memory, so there is no reason to choose it for speed. It matches PyTorch closely, so it is a working option. The install saving is smaller than it looks: onnxruntime is 393 MB against 4.2 GB for torch, but the worker still imports torch and onnxruntime-gpu uses torch's CUDA libraries, so torch cannot be removed. onnxruntime-gpu 1.32 is built for CUDA 13 and does not work with torch's CUDA 12.8, so `requirements-onnx.txt` pins 1.23.2. The first GPU run spends about a minute compiling kernels. DirectML (non-NVIDIA GPUs) fails inside the model, so that is not supported. Not tried: fp16 ONNX models, TensorRT.
+
+### 11. Watermark, and three input fixes
+- [x] Watermark (`worker/ma2_watermark.py`): the EXR header always names the tool; with text, the header also carries it; optional preview pictures (`matte/preview/`); optional text drawn into the matte pixels (off by default because it changes the alpha). Set from the Nuke node (three knobs), `ma2_batch.py` (`--watermark...`) or the job file. `tests/worker_test.py` has 6 checks for it.
+- [x] `ma2_batch.py` now accepts `.tif` / `.tiff` plates.
+- [x] The worker reads EXR plates whose colour channels are named `r/g/b`, `red/green/blue`, `rgba.red...`, or grouped such as `ViewLayer.Combined`.
+- A reported failure on shot names with digits (for example `SHOT-112.1001.exr`) could not be reproduced: the frame-name pattern parses it. Not changed.

@@ -214,12 +214,44 @@ def test_cancel(folder):
           r.returncode == 0 and len(left) == FRAMES and all(f.endswith(".exr") for f in left), "%d files" % len(left))
 
 
+def test_watermark(folder):
+    width = two_people(folder)
+    base = {"frames": "src/src.%04d.png", "first": 1001, "last": 1003,
+            "people": [{"name": "anna", "masks": {"1001": "anna.png"}}]}
+    r = run(folder, dict(base, out="plain/matte.%04d.exr"))
+    r2 = run(folder, dict(base, out="marked/matte.%04d.exr",
+                          watermark={"text": "TEST MARK", "preview": True, "on_matte": True}))
+    r3 = run(folder, dict(base, out="onlyhdr/matte.%04d.exr", watermark={"text": "HDR ONLY"}))
+    if r.returncode or r2.returncode or r3.returncode:
+        return check("watermark: solve", False, (r.stdout + r2.stdout + r3.stdout)[-800:])
+
+    def comment(path):
+        with OpenEXR.File(path) as f:
+            return str(f.header().get("comments"))
+    check("watermark: the EXR header always names the tool", "ST-MATTE_ANYTHING" in comment(folder + "/plain/matte.1001.exr"))
+    check("watermark: the header carries the text", "TEST MARK" in comment(folder + "/marked/matte.1001.exr"))
+    a = channels(folder + "/plain/matte.1001.exr")["A"]
+    b = channels(folder + "/marked/matte.1001.exr")["A"]
+    h, w = a.shape
+    diff = np.abs(a - b) > 0.01
+    ys, xs = np.nonzero(diff)
+    check("watermark: on_matte changes pixels, only in the bottom-right corner",
+          len(ys) > 50 and ys.min() > h * 0.8 and xs.min() > w * 0.4, "%d pixels" % len(ys))
+    c = channels(folder + "/onlyhdr/matte.1001.exr")["A"]
+    check("watermark: header-only text leaves the pixels untouched", np.array_equal(a, c))
+    previews = sorted(os.listdir(folder + "/marked/preview")) if os.path.isdir(folder + "/marked/preview") else []
+    check("watermark: one preview picture per frame, only when asked", len(previews) == 3
+          and not os.path.isdir(folder + "/plain/preview") and not os.path.isdir(folder + "/onlyhdr/preview"), str(previews))
+    bad = run(folder, dict(base, out="bad/matte.%04d.exr", watermark={"text": "x", "corner": "middle"}))
+    check("watermark: a bad corner stops the job with a message", bad.returncode != 0 and "watermark" in bad.stdout, bad.stdout[-200:])
+
+
 def main():
     test_planning()
     test_colour()
     with tempfile.TemporaryDirectory() as root:
         for test in (test_two_people, test_correction_masks, test_exr_input, test_failures,
-                     test_skip_empty_masks, test_cancel):
+                     test_skip_empty_masks, test_cancel, test_watermark):
             folder = os.path.join(root, test.__name__).replace("\\", "/")
             os.makedirs(folder)
             test(folder)

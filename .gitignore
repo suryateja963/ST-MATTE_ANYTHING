@@ -9,3 +9,4 @@ graphify-out/
 NUKE_PLUGIN_BUILD_GUIDE.md
 wheelhouse/
 worker/onnx_models/
+tests/real_shots/
