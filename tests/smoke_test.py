@@ -38,7 +38,7 @@ def main():
                "--out", os.path.join(out, "alpha.%04d.png"),
                "--max-size", "480" if a.cpu else "720",
                "--device", "cpu" if a.cpu else "cuda"]
-        run = subprocess.run(cmd, capture_output=True, text=True)
+        run = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
         if run.returncode != 0:
             print(run.stdout[-2000:], run.stderr[-2000:])
             return fail("worker exited with code %d" % run.returncode)

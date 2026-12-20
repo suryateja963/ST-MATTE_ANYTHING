@@ -35,7 +35,7 @@ def run(job_dir, job, env=None):
     path = os.path.join(job_dir, "job.json")
     with open(path, "w") as f:
         json.dump(job, f)
-    return subprocess.run([sys.executable, WORKER, "--job", path], capture_output=True, text=True,
+    return subprocess.run([sys.executable, WORKER, "--job", path], capture_output=True, text=True, encoding="utf-8", errors="replace",
                           env=dict(os.environ, **(env or {})))
 
 
@@ -199,7 +199,7 @@ def test_cancel(folder):
     with open(path, "w") as f:
         json.dump({"frames": CLIP, "first": 0, "last": FRAMES - 1, "out": "cancel/matte.%04d.exr",
                    "people": [{"name": "anna", "masks": {"0": MASK}}]}, f)
-    p = subprocess.Popen([sys.executable, "-u", WORKER, "--job", path], stdout=subprocess.PIPE, text=True)
+    p = subprocess.Popen([sys.executable, "-u", WORKER, "--job", path], stdout=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
     for line in p.stdout:
         if line.startswith("PROGRESS 3 "):
             p.kill()

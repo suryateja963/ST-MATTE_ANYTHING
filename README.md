@@ -21,6 +21,20 @@ cd ST-MATTE_ANYTHING
 .\install_windows.bat
 ```
 
+### Without internet
+
+On a computer that already has a working install, build a folder of every wheel, the MatAnyone2 source and the model (about 3 GB, not part of this repository):
+
+```powershell
+.\make_wheelhouse.bat
+```
+
+Copy this repository and the `wheelhouse` folder to the other computer, install Python 3.11 there, then run:
+
+```powershell
+.\install_windows.bat offline wheelhouse
+```
+
 ## Use it in Nuke
 
 Add this to `~/.nuke/init.py`, then pick AI > MatAnyone2 from the Nodes menu:

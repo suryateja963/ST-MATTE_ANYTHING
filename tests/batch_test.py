@@ -61,7 +61,7 @@ def main():
         os.makedirs(root + "/empty")
         env = dict(os.environ, MA2_QUEUE=root + "/queue")
         r = subprocess.run([sys.executable, ROOT + "/worker/ma2_batch.py", root + "/sh010", root + "/empty",
-                            root + "/sh020"], capture_output=True, text=True, env=env, timeout=600)
+                            root + "/sh020"], capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=600)
         check("a bad shot folder is reported and makes the exit code 1",
               r.returncode == 1 and "no 'frames' folder" in r.stdout and "2 of 3 shots done" in r.stdout,
               r.stdout[-600:] + r.stderr[-600:])

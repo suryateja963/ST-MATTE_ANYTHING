@@ -120,7 +120,7 @@ def set_status(job_dir, state, detail="", **times):
 
 def log_lines(job_dir):
     try:
-        with open(os.path.join(job_dir, "worker_log.txt"), errors="replace") as f:
+        with open(os.path.join(job_dir, "worker_log.txt"), encoding="utf-8", errors="replace") as f:
             return f.read().splitlines()
     except OSError:
         return []

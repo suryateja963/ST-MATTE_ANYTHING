@@ -34,6 +34,8 @@ This is the single plan. It was written on 20 December 2026.
 | Queue (Step 6): one solve at a time | Passes its tests |
 | Command line tool (Step 7) | Passes its tests |
 | Install and real shot test (Step 8) | Done, apart from the hand-click checks |
+| Offline wheelhouse (Step 9) | Done: tested on a fresh copy, offline and online |
+| ONNX backend (Step 10) | Not started. A test comes first, because the model may not export |
 
 ## Limits that shape the design
 
@@ -258,3 +260,23 @@ Run on two private shots (nothing from them is in this repository), through the 
 - **Found and fixed:** the first runs took 224 s and 637 s. PyTorch's memory cache grew until the 8 GB card was full, Windows moved it into system memory, and each frame went from 0.4 s to over 6 s. The worker now releases the cache after every frame, which keeps it under 1 GB at the same speed from the first frame to the last.
 
 Not tested: a click by hand in the normal window (the buttons were pressed by script), people who overlap heavily, and a person who is briefly hidden. The queue tests have failed once in roughly 15 complete runs (a job left marked running by a dead process was not marked failed) and could not be made to fail again in 45 repeats under load. The cause is not known; the queue log is printed when a queue test fails.
+
+### 9. Offline install (wheelhouse)
+For a computer with no internet, or a slow one. A machine that already has a working install builds a folder of every pinned wheel, plus the MatAnyone2 source and the model file. The folder is several GB and is never committed.
+
+- [x] `make_wheelhouse.bat` fills `wheelhouse/` from the working venv's pins: all wheels in `requirements.txt` (PyTorch CUDA 12.8 included), the pinned MatAnyone2 source as a zip, and `matanyone2.pth`.
+- [x] `install_windows.bat offline [folder]` installs from that folder only (`--no-index`).
+- [x] A fresh clone installed offline passes `tests/smoke_test.py`.
+
+Findings: the wheelhouse is 36 files, 3.0 GB. One package (`antlr4-python3-runtime`) only comes as source, so the script builds it into a wheel while online. MatAnyone2 is put on the path with a `.pth` file instead of `pip install -e`, because that would need its build tool downloaded. The offline install, and the normal online install (1.9 minutes with pip's cache warm), were both run from a copy of the repository with no `venv`, `MatAnyone2` or model, and the smoke test passed on each; the offline copy also passed `tests/worker_test.py`. A decoding error showed up in the first online run (the logs were read in the Windows code page), so the worker now writes UTF-8 and everything reads it as UTF-8. Not tested: a computer with no internet at all, a different GPU, or a different Python.
+Python 3.11 itself still has to be installed on the other computer. The wheels are for Windows, Python 3.11, 64-bit.
+
+### 10. ONNX backend (optional)
+Goals: curiosity about whether it is worth it. Nothing is promised.
+
+MatAnyone2 keeps a memory of earlier frames whose size changes as the shot goes on, so it may not export as one ONNX graph. The test comes first.
+
+- [ ] Test: export the parts of the model (image encoder, memory read, decoder) to ONNX, run them with `onnxruntime` on the sample clip, and compare with the PyTorch result using the same thresholds as the smoke test.
+- [ ] Decision: if the export fails or the result does not match, stop here and write down why. Nothing else changes.
+- [ ] If it works: `"backend": "torch" | "onnx"` in the job file, PyTorch stays the default, and the ONNX files are made by a script (never committed).
+- [ ] Report speed, GPU memory and install size for both backends.

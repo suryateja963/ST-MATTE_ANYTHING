@@ -7,3 +7,4 @@ worker/pretrained_models/
 graphify-out/
 *.pdf
 NUKE_PLUGIN_BUILD_GUIDE.md
+wheelhouse/

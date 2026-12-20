@@ -485,6 +485,8 @@ def run(job):
 
 
 def main():
+    for stream in (sys.stdout, sys.stderr):  # logs are read back as UTF-8, whatever the Windows code page
+        stream.reconfigure(encoding="utf-8", errors="replace")
     a = parse_args()
     if a.lock and ma2_queue.try_lock(a.lock) is None:  # held until the process ends
         raise JobError("another worker is already running this job")
