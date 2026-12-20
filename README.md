@@ -1,0 +1,34 @@
+# ST-MATTE_ANYTHING
+
+[MatAnyone2](https://github.com/pq-yang/MatAnyone2) video matting for Nuke. The model runs in its own Python process, outside Nuke.
+
+## Status: work in progress
+
+- **Works:** the worker (`worker/ma2_worker.py`), for one person from one mask on any frame.
+- **Does not work yet:** the Nuke node in Nuke Non-commercial, because of its Python node limit.
+
+See [PLAN.md](PLAN.md) for what is being built.
+
+## Setup (Windows, NVIDIA GPU)
+
+Needs Git, and Python 3.11 (or [uv](https://docs.astral.sh/uv/)).
+
+```powershell
+git clone https://github.com/suryateja963/ST-MATTE_ANYTHING.git
+cd ST-MATTE_ANYTHING
+.\install_windows.bat
+```
+
+Test the worker on the sample clip:
+
+```powershell
+venv\Scripts\python.exe worker\ma2_worker.py --frames "MatAnyone2/inputs/video/test-sample1/%05d.jpg" --mask MatAnyone2/inputs/mask/test-sample1.png --first 0 --last 29 --ref 0 --out "out/alpha.%04d.png"
+```
+
+The model file (141 MB) downloads on the first run.
+
+## License
+
+The code in this repository is under [PolyForm Noncommercial 1.0.0](LICENSE.md).
+
+MatAnyone2 and its weights are not included. They are under [S-Lab License 1.0](https://github.com/pq-yang/MatAnyone2/blob/main/LICENSE), which allows non-commercial use only.

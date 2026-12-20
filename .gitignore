@@ -1,0 +1,9 @@
+venv/
+MatAnyone2/
+__pycache__/
+*.pyc
+*.pth
+worker/pretrained_models/
+graphify-out/
+*.pdf
+NUKE_PLUGIN_BUILD_GUIDE.md
