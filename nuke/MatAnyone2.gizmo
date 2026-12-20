@@ -14,6 +14,19 @@ Gizmo {
  dilate 10
  addUserKnob {3 blend l "mask blend" t "Frames used to crossfade between correction masks."}
  blend 8
+ addUserKnob {1 mask_frames l "mask frames" t "Frames where the masks are good. The first one seeds the solve; more of them correct it."}
+ addUserKnob {22 add_frame l "add mask frame" T "import matanyone2_nuke; matanyone2_nuke.add_mask_frame(nuke.thisNode())" +STARTLINE}
+ addUserKnob {2 cache_dir l "cache folder" t "Empty uses the folder in matanyone2_config.json."}
+ addUserKnob {26 div0 l ""}
+ addUserKnob {22 solve_btn l "<b>Solve</b>" T "import matanyone2_nuke; matanyone2_nuke.solve(nuke.thisNode())" +STARTLINE}
+ addUserKnob {22 cancel_btn l "Cancel" T "import matanyone2_nuke; matanyone2_nuke.cancel(nuke.thisNode())"}
+ addUserKnob {22 load_btn l "Load result" T "import matanyone2_nuke; matanyone2_nuke.load_result(nuke.thisNode())"}
+ addUserKnob {22 open_btn l "Open cache" T "import matanyone2_nuke; matanyone2_nuke.open_cache(nuke.thisNode())" +STARTLINE}
+ addUserKnob {22 clear_btn l "Clear cache" T "import matanyone2_nuke; matanyone2_nuke.clear_cache(nuke.thisNode())"}
+ addUserKnob {1 status l status +DISABLED +STARTLINE}
+ status "not solved"
+ addUserKnob {1 job_dir +INVISIBLE}
+ addUserKnob {1 job_history +INVISIBLE}
  addUserKnob {26 div1 l ""}
  addUserKnob {2 matte_file l "matte files"}
  addUserKnob {6 loaded l "show mattes" +STARTLINE}

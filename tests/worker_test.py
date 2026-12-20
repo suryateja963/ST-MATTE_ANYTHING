@@ -181,6 +181,19 @@ def test_failures(folder):
         shutil.disk_usage = real
 
 
+def test_skip_empty_masks(folder):
+    """The node writes every person on every mask frame, so some are empty."""
+    cv2.imwrite(folder + "/empty.png", np.zeros((720, 1280), np.uint8))
+    job = {"frames": CLIP, "first": 0, "last": 4, "out": "out/matte.%04d.exr", "skip_empty_masks": True,
+           "people": [{"name": "anna", "masks": {"0": MASK, "3": "empty.png"}}]}
+    r = run(folder, job)
+    check("skip empty masks: an empty correction mask is ignored",
+          r.returncode == 0 and len(os.listdir(folder + "/out")) == 5, r.stdout[-200:] if r.returncode else "")
+    r = run(folder, dict(job, people=[{"name": "anna", "masks": {"3": "empty.png"}}]))
+    check("skip empty masks: a person with only empty masks stops the job",
+          r.returncode == 1 and "empty on every mask frame" in r.stdout, r.stdout[-200:])
+
+
 def test_cancel(folder):
     path = folder + "/cancel.json"
     with open(path, "w") as f:
@@ -205,7 +218,8 @@ def main():
     test_planning()
     test_colour()
     with tempfile.TemporaryDirectory() as root:
-        for test in (test_two_people, test_correction_masks, test_exr_input, test_failures, test_cancel):
+        for test in (test_two_people, test_correction_masks, test_exr_input, test_failures,
+                     test_skip_empty_masks, test_cancel):
             folder = os.path.join(root, test.__name__).replace("\\", "/")
             os.makedirs(folder)
             test(folder)

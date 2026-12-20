@@ -1,16 +1,17 @@
 """
-MatAnyone2 for Nuke - node creation and solve logic.
+Button actions for the MatAnyone2 node (MatAnyone2.gizmo).
 
-The node is a Group with two inputs:
-  0 "src"  : the plate
-  1 "mask" : anything whose ALPHA marks the person on the mask frame (Roto, RotoPaint, a keyer...)
+Solve renders the plate and the masks into a job folder and starts the worker in
+a separate Python, so PyTorch never loads inside Nuke.
 
-"Solve" renders the plate + one mask frame to a cache folder, runs ma2_worker.py in a separate
-Python (the MatAnyone2 venv) and loads the resulting alpha back into the Group.
-PyTorch never loads inside Nuke, so Nuke stays responsive and the GPU memory is freed when the job ends.
+Nuke Non-commercial gives Python about 10 node lookups each time a button is
+pressed, so every button here fetches as few nodes as it can, and keeps hold of
+the ones it has.
 """
 import json
 import os
+import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -19,20 +20,15 @@ import time
 import nuke
 
 PLUGIN_DIR = os.path.dirname(os.path.abspath(__file__))
+ROOT_DIR = os.path.dirname(PLUGIN_DIR)
 CONFIG_PATH = os.path.join(PLUGIN_DIR, "matanyone2_config.json")
-SIZES = ["480", "720", "900", "1080", "full"]
-_jobs = {}  # node full name -> subprocess.Popen
 
 
 # ----------------------------------------------------------------------------- config
 def load_config():
     cfg = {
-        # python.exe of the venv created in the install step
-        "python": os.environ.get("MA2_PYTHON",
-                                 os.path.join(os.path.dirname(PLUGIN_DIR), "venv", "Scripts", "python.exe")),
-        # path to worker/ma2_worker.py
-        "worker": os.environ.get("MA2_WORKER",
-                                 os.path.join(os.path.dirname(PLUGIN_DIR), "worker", "ma2_worker.py")),
+        "python": os.environ.get("MA2_PYTHON", os.path.join(ROOT_DIR, "venv", "Scripts", "python.exe")),
+        "worker": os.environ.get("MA2_WORKER", os.path.join(ROOT_DIR, "worker", "ma2_worker.py")),
         "cache_root": os.environ.get("MA2_CACHE", ""),
     }
     if os.path.isfile(CONFIG_PATH):
@@ -43,240 +39,303 @@ def load_config():
     return cfg
 
 
-# ----------------------------------------------------------------------------- node
-def create_node():
-    g = nuke.createNode("Group", inpanel=False)
-    g.setName("MatAnyone2")
-    g.begin()
-    src = nuke.nodes.Input(name="src")
-    nuke.nodes.Input(name="mask")  # read from outside by solve(); nothing inside uses it
-    read = nuke.nodes.Read(name="AlphaRead")
-    read["raw"].setValue(True)           # alpha PNGs are data, no colour conversion
-    read["on_error"].setValue("black")
-    copy = nuke.nodes.Copy(from0="rgba.red", to0="rgba.alpha")
-    copy.setInput(0, src)                # B: plate
-    copy.setInput(1, read)               # A: alpha
-    prem = nuke.nodes.Premult()
-    prem.setInput(0, copy)
-    prem["disable"].setExpression("!parent.premult")
-    sw = nuke.nodes.Switch(name="ResultSwitch")
-    sw.setInput(0, src)                  # 0 = passthrough until solved
-    sw.setInput(1, prem)
-    sw["which"].setExpression("parent.solved")
-    out = nuke.nodes.Output()
-    out.setInput(0, sw)
-    g.end()
-
-    cfg = load_config()
-    g.addKnob(nuke.Tab_Knob("ma2_tab", "MatAnyone2"))
-    k = nuke.Int_Knob("ref_frame", "mask frame")
-    k.setValue(nuke.frame())
-    k.setTooltip("Frame on which the mask input is valid. The shot is solved forward and backward from it.")
-    g.addKnob(k)
-    k = nuke.PyScript_Knob("ref_here", "use current frame", "nuke.thisNode()['ref_frame'].setValue(nuke.frame())")
-    g.addKnob(k)
-    g.addKnob(nuke.Int_Knob("first", "frame range"))
-    k = nuke.Int_Knob("last", "")
-    k.clearFlag(nuke.STARTLINE)
-    g.addKnob(k)
-    k = nuke.PyScript_Knob("range_input", "from input", "import matanyone2_nuke; matanyone2_nuke.set_range(nuke.thisNode())")
-    g.addKnob(k)
-    k = nuke.Enumeration_Knob("max_size", "process size", SIZES)
-    k.setValue("720")
-    k.setTooltip("Short side the network sees. Alpha is scaled back to plate size.\n"
-                 "8 GB GPU: 720 is safe, 900 usually fine, 1080 is close to the limit.")
-    g.addKnob(k)
-    for name, label, val, tip in [
-        ("warmup", "warmup", 10, "Extra passes on the mask frame before propagating."),
-        ("erode", "mask erode", 10, "Erode the input mask by this many px (helps loose roto)."),
-        ("dilate", "mask dilate", 10, "Dilate the input mask by this many px (applied before erode)."),
-    ]:
-        k = nuke.Int_Knob(name, label)
-        k.setValue(val)
-        k.setTooltip(tip)
-        g.addKnob(k)
-    k = nuke.File_Knob("cache_dir", "cache folder")
-    k.setValue(cfg["cache_root"].replace("\\", "/"))
-    g.addKnob(k)
-    g.addKnob(nuke.Boolean_Knob("premult", "premultiply"))
-    g["premult"].setFlag(nuke.STARTLINE)
-    g.addKnob(nuke.Text_Knob("div1", ""))
-    k = nuke.PyScript_Knob("solve_btn", "<b>Solve</b>", "import matanyone2_nuke; matanyone2_nuke.solve(nuke.thisNode())")
-    g.addKnob(k)
-    k = nuke.PyScript_Knob("cancel_btn", "Cancel", "import matanyone2_nuke; matanyone2_nuke.cancel(nuke.thisNode())")
-    g.addKnob(k)
-    k = nuke.PyScript_Knob("open_btn", "Open cache", "import matanyone2_nuke; matanyone2_nuke.open_cache(nuke.thisNode())")
-    g.addKnob(k)
-    g.addKnob(nuke.Text_Knob("status", "status", "not solved"))
-    k = nuke.Boolean_Knob("solved", "solved")
-    k.setVisible(False)
-    g.addKnob(k)
-    k = nuke.String_Knob("job_dir", "job dir")
-    k.setVisible(False)
-    g.addKnob(k)
-    if g.input(0) is not None:
-        set_range(g)
-    return g
+def cache_root(node):
+    return (node["cache_dir"].value() or load_config()["cache_root"]).replace("\\", "/")
 
 
-def set_range(node):
-    src = node.input(0)
-    if src is None:
-        nuke.message("Connect the plate to the 'src' input first.")
-        return
-    node["first"].setValue(int(src.firstFrame()))
-    node["last"].setValue(int(src.lastFrame()))
-
-
-def _status(node, text):
-    node["status"].setValue(text)
-
-
-def open_cache(node):
-    path = node["job_dir"].value() or node["cache_dir"].value()
-    if path and os.path.isdir(path):
-        if sys.platform.startswith("win"):
-            os.startfile(path)
-        else:
-            subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", path])
-
-
-def cancel(node):
-    p = _jobs.get(node.fullName())
-    if p and p.poll() is None:
-        p.kill()
-        _status(node, "cancelled")
-
-
-# ----------------------------------------------------------------------------- solve
-def _render(parent, inp, pattern, first, last, mask=False):
-    """Render `inp` to disk with a temporary Write node created next to the MatAnyone2 node."""
-    with parent:
-        nodes = []
-        src = inp
-        if mask:
-            e = nuke.nodes.Expression(expr0="a", expr1="a", expr2="a")  # alpha -> rgb
-            e.setInput(0, src)
-            nodes.append(e)
-            src = e
-        w = nuke.nodes.Write(file=pattern, file_type="png", channels="rgb")
-        w["datatype"].setValue("16 bit")
-        w["create_directories"].setValue(True)
-        if mask:
-            w["raw"].setValue(True)
-        # plate: Write's default colourspace for PNG (project "16-bit files" LUT, normally sRGB)
-        w.setInput(0, src)
-        nodes.append(w)
-        try:
-            nuke.execute(w, first, last)
-        finally:
-            for n in nodes:
-                nuke.delete(n)
-
-
-def solve(node):
-    cfg = load_config()
-    py, worker = cfg["python"], cfg["worker"]
-    if not py or not os.path.isfile(py):
-        nuke.message("MatAnyone2: python not found.\nSet \"python\" in\n%s\nor the MA2_PYTHON env var." % CONFIG_PATH)
-        return
-    if not os.path.isfile(worker):
-        nuke.message("MatAnyone2: worker script not found:\n%s" % worker)
-        return
-    src, msk = node.input(0), node.input(1)
-    if src is None or msk is None:
-        nuke.message("Connect the plate to 'src' and a Roto (alpha) to 'mask'.")
-        return
-    if _jobs.get(node.fullName()) and _jobs[node.fullName()].poll() is None:
-        nuke.message("This node is already solving.")
-        return
-
-    first, last, ref = int(node["first"].value()), int(node["last"].value()), int(node["ref_frame"].value())
-    if not (first <= ref <= last):
-        nuke.message("Mask frame %d is outside the frame range %d-%d." % (ref, first, last))
-        return
-
-    job = os.path.join(node["cache_dir"].value(), "%s_%s" % (node.name(), time.strftime("%Y%m%d_%H%M%S")))
-    job = job.replace("\\", "/")
-    src_pat = job + "/src/src.%04d.png"
-    mask_pat = job + "/mask/mask.%04d.png"
-    out_pat = job + "/alpha/alpha.%04d.png"
-
-    parent = node.parent()
-    _status(node, "writing plate frames...")
-    try:
-        _render(parent, src, src_pat, first, last)
-        _render(parent, msk, mask_pat, ref, ref, mask=True)
-    except RuntimeError as e:  # user cancelled the render, or a read error
-        _status(node, "failed while writing frames: %s" % e)
-        return
-
-    size = node["max_size"].value()
-    cmd = [py, "-u", worker,
-           "--frames", src_pat, "--mask", mask_pat % ref,
-           "--first", str(first), "--last", str(last), "--ref", str(ref),
-           "--out", out_pat, "--max-size", "-1" if size == "full" else size,
-           "--warmup", str(int(node["warmup"].value())),
-           "--erode", str(int(node["erode"].value())),
-           "--dilate", str(int(node["dilate"].value()))]
-
+def clean_env():
     env = dict(os.environ)
     for var in ("PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP"):  # Nuke's own Python must not leak into the venv
         env.pop(var, None)
-    flags = 0x08000000 if sys.platform.startswith("win") else 0  # CREATE_NO_WINDOW
-    with open(job + "/command.txt", "w") as f:
-        f.write(subprocess.list2cmdline(cmd))
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env,
-                            creationflags=flags, universal_newlines=True, bufsize=1)
-    _jobs[node.fullName()] = proc
-    node["job_dir"].setValue(job)
-    _status(node, "solving...")
-    threading.Thread(target=_watch, args=(node.fullName(), proc, job, out_pat, first, last), daemon=True).start()
+    return env
 
 
-def _watch(node_name, proc, job, out_pat, first, last):
-    task = nuke.ProgressTask("MatAnyone2: %s" % node_name)
-    log_lines, result, error = [], None, None
-    with open(job + "/worker_log.txt", "w") as logf:
-        for line in proc.stdout:
-            line = line.rstrip()
-            logf.write(line + "\n")
-            logf.flush()
-            log_lines.append(line)
-            if task.isCancelled():
-                proc.kill()
-                error = "cancelled"
-                break
-            if line.startswith("PROGRESS"):
-                done, total = line.split()[1:3]
-                task.setProgress(int(100 * int(done) / max(1, int(total))))
-                task.setMessage(line)
-            elif line.startswith("INFO"):
-                task.setMessage(line[5:])
-            elif line.startswith("DONE"):
-                result = line[5:]
-            elif line.startswith("ERROR"):
-                error = line[6:]
-    proc.wait()
-    del task
-    if result is None and error is None:
-        error = "worker exited with code %s - see worker_log.txt" % proc.returncode
-    nuke.executeInMainThread(_finish, args=(node_name, out_pat, first, last, result, error))
+NO_WINDOW = 0x08000000 if sys.platform.startswith("win") else 0
 
 
-def _finish(node_name, out_pat, first, last, result, error):
-    node = nuke.toNode(node_name)
-    if node is None:
-        return
-    if error:
-        _status(node, "<font color='#e66'>%s</font>" % error)
-        if "out of memory" in error.lower():
-            nuke.message("MatAnyone2 ran out of GPU memory.\nLower 'process size' (e.g. 720) and solve again.")
-        return
+def set_status(node, text):
+    node["status"].setValue(text)
+
+
+# ----------------------------------------------------------------------------- job state
+def job_state(job_dir):
+    """('none' | 'running' | 'done' | 'failed', detail) from the job's log."""
+    log_path = os.path.join(job_dir, "worker_log.txt") if job_dir else ""
+    if not os.path.isfile(log_path):
+        return "none", "not solved"
+    with open(log_path, errors="replace") as f:
+        lines = f.read().splitlines()
+    progress = ""
+    for line in reversed(lines):
+        if line.startswith("DONE"):
+            return "done", line[5:]
+        if line.startswith("ERROR"):
+            return "failed", line[6:]
+        if line.startswith("PROGRESS") and not progress:
+            done, total = line.split()[1:3]
+            progress = "%d%%" % (100 * int(done) // max(1, int(total)))
+    if time.time() - os.path.getmtime(log_path) > 300:
+        return "failed", "the worker stopped without finishing - see worker_log.txt"
+    return "running", progress or "starting"
+
+
+# ----------------------------------------------------------------------------- buttons
+def add_mask_frame(node):
+    frames = set(mask_frames(node))
+    frames.add(nuke.frame())
+    node["mask_frames"].setValue(", ".join(str(f) for f in sorted(frames)))
+
+
+def mask_frames(node):
+    text = node["mask_frames"].value()
+    try:
+        return sorted({int(part) for part in text.replace(",", " ").split()})
+    except ValueError:
+        raise ValueError("mask frames must be numbers, not %r" % text)
+
+
+def check_setup(cfg):
+    """Problems that would stop a solve, found before anything is rendered."""
+    if not os.path.isfile(cfg["python"]):
+        return "Python for the worker was not found:\n%s\nRun install_windows.bat." % cfg["python"]
+    if not os.path.isfile(cfg["worker"]):
+        return "The worker script was not found:\n%s" % cfg["worker"]
+    try:
+        r = subprocess.run([cfg["python"], "-c", "import torch, matanyone2; print(torch.cuda.is_available())"],
+                           capture_output=True, text=True, env=clean_env(), creationflags=NO_WINDOW, timeout=120)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return "The worker's Python did not start:\n%s" % e
+    if r.returncode != 0:
+        return "PyTorch or MatAnyone2 is not installed properly:\n%s" % r.stderr[-600:]
+    if not r.stdout.strip().endswith("True"):
+        return "No NVIDIA GPU is available to PyTorch. Check the driver."
+    return None
+
+
+def solve(node):
+    try:
+        _solve(node)
+    except ValueError as e:
+        set_status(node, str(e))
+        nuke.message("MatAnyone2: %s" % e)
+    except RuntimeError as e:  # a cancelled render, a read error or the node limit
+        set_status(node, "failed while writing frames: %s" % e)
+        nuke.message("MatAnyone2: could not write the frames.\n%s" % e)
+
+
+def _solve(node):
+    if job_state(node["job_dir"].value())[0] == "running":
+        raise ValueError("this node is already solving")
+    src, masks = node.input(0), node.input(1)
+    if src is None or masks is None:
+        raise ValueError("connect the plate to 'src' and the Roto to 'masks'")
+
+    # Reading the channels also registers the mask layers with Nuke.
+    channels = masks.channels()
+    layers = sorted({c.split(".")[0] for c in channels if c.startswith("person_") and c.endswith(".alpha")})
+    if layers:
+        people = [(layer[len("person_"):], layer + ".alpha") for layer in layers]
+    elif "rgba.alpha" in channels:
+        people = [("person", "a")]
+    else:
+        raise ValueError("the 'masks' input has no alpha and no person_<name> layer")
+    for name, _ in people:
+        if not re.match(r"^[A-Za-z0-9]+$", name):
+            raise ValueError("layer person_%s: the name must be letters and digits only" % name)
+
+    first, last = int(node["first"].value()), int(node["last"].value())
+    if first == 0 and last == 0:
+        first, last = int(src.firstFrame()), int(src.lastFrame())
+        node["first"].setValue(first)
+        node["last"].setValue(last)
+    if last < first:
+        raise ValueError("the last frame is before the first")
+    marks = mask_frames(node)
+    if not marks:
+        raise ValueError("go to a frame where the mask is good and press 'add mask frame'")
+    outside = [f for f in marks if not first <= f <= last]
+    if outside:
+        raise ValueError("mask frame %d is outside the frame range %d-%d" % (outside[0], first, last))
+
+    cfg = load_config()
+    problem = check_setup(cfg)
+    if problem:
+        raise ValueError(problem)
+    model = os.path.join(os.path.dirname(cfg["worker"]), "pretrained_models", "matanyone2.pth")
+    if not os.path.isfile(model) and not nuke.ask("The model file is not here yet.\nDownload it (141 MB) "
+                                                  "during this solve?"):
+        raise ValueError("the model file is missing: %s" % model)
+
+    width, height = src.width(), src.height()
+    scale = min(1.0, 1920.0 / width, 1080.0 / height)
+    out_w, out_h = int(width * scale + 0.5), int(height * scale + 0.5)
+    frames = last - first + 1
+    root = cache_root(node)
+    os.makedirs(root, exist_ok=True)
+    # plate PNGs, then the worker's intermediate and matte files, all at most this big
+    need = frames * out_w * out_h * (6 + 4 * len(people)) + 500 * 2 ** 20
+    free = shutil.disk_usage(root).free
+    if free < need:
+        raise ValueError("not enough disk space in %s: %.1f GB free, up to %.1f GB needed"
+                         % (root, free / 2.0 ** 30, need / 2.0 ** 30))
+
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    job_dir = "%s/%s_%s" % (root, node.name(), stamp)
+    suffix = 1
+    while os.path.exists(job_dir):
+        suffix += 1
+        job_dir = "%s/%s_%s_%d" % (root, node.name(), stamp, suffix)
+    os.makedirs(job_dir + "/src")
+
+    size = str(node["max_size"].value())
+    job = {
+        "frames": "src/src.%04d.png", "first": first, "last": last, "out": "matte/matte.%04d.exr",
+        "people": [{"name": name, "masks": {str(f): "mask/%s.%04d.png" % (name, f) for f in marks}}
+                   for name, _ in people],
+        "max_size": -1 if size == "full" else int(size),
+        "warmup": int(node["warmup"].value()), "erode": int(node["erode"].value()),
+        "dilate": int(node["dilate"].value()), "blend": int(node["blend"].value()),
+        "colorspace": "logc3" if int(node["plate_colour"].getValue()) == 1 else "srgb",
+        "out_size": [out_w, out_h],
+        "skip_empty_masks": True, "cancel_file": "cancel",
+    }
+    with open(job_dir + "/job.json", "w") as f:
+        json.dump(job, f, indent=1)
+    node["job_dir"].setValue(job_dir)
+    history = [p for p in node["job_history"].value().split("|") if p]
+    node["job_history"].setValue("|".join(history + [job_dir]))
+
+    set_status(node, "writing frames...")
     with node:
-        read = nuke.toNode("AlphaRead")
-        read["file"].fromUserText(out_pat.replace("%04d", "####") + " %d-%d" % (first, last))
-        read["raw"].setValue(True)
-        read["reload"].execute()
-    node["solved"].setValue(True)
-    _status(node, "solved: " + result)
+        write_src = nuke.toNode("WriteSrc")
+        write_mask = nuke.toNode("WriteMask")
+        pick = nuke.toNode("Pick")
+    write_src["file"].setValue(job_dir + "/src/src.%04d.png")
+    nuke.execute(write_src, first, last)
+    for name, channel in people:
+        for i in range(3):
+            pick["expr%d" % i].setValue(channel)
+        write_mask["file"].setValue("%s/mask/%s.%%04d.png" % (job_dir, name))
+        for f in marks:
+            nuke.execute(write_mask, f, f)
+
+    start_worker(node, cfg, job_dir)
+
+
+def start_worker(node, cfg, job_dir):
+    cmd = [cfg["python"], "-u", cfg["worker"], "--job", job_dir + "/job.json"]
+    with open(job_dir + "/command.txt", "w") as f:
+        f.write(subprocess.list2cmdline(cmd))
+    # Output goes straight to a file, so the solve carries on if Nuke is closed.
+    log = open(job_dir + "/worker_log.txt", "w")
+    try:
+        process = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, env=clean_env(),
+                                   creationflags=NO_WINDOW)
+    finally:
+        log.close()
+    set_status(node, "solving... press 'load result' when it finishes")
+    if nuke.env["gui"]:
+        thread = threading.Thread(target=watch, args=(node.fullName(), job_dir, process))
+        thread.daemon = True
+        thread.start()
+
+
+def watch(node_name, job_dir, process):
+    """Progress bar for the running solve; loads the result when it finishes."""
+    task = nuke.ProgressTask("MatAnyone2: %s" % node_name)
+    while process.poll() is None:
+        if task.isCancelled():
+            open(job_dir + "/cancel", "w").close()
+        state, detail = job_state(job_dir)
+        if state == "running" and detail.endswith("%"):
+            task.setProgress(int(detail[:-1]))
+        task.setMessage(detail)
+        time.sleep(0.5)
+    del task
+    nuke.executeInMainThread(finished, args=(node_name, job_dir))
+
+
+def finished(node_name, job_dir):
+    node = nuke.toNode(node_name)
+    if node is None or node["job_dir"].value() != job_dir:
+        return  # renamed, deleted or re-solved: 'load result' still works
+    load_result(node, quiet=True)
+
+
+def cancel(node):
+    job_dir = node["job_dir"].value()
+    if job_state(job_dir)[0] != "running":
+        set_status(node, "nothing is running")
+        return
+    open(job_dir + "/cancel", "w").close()  # the worker stops at its next frame
+    set_status(node, "cancelling...")
+
+
+def load_result(node, quiet=False):
+    job_dir = node["job_dir"].value()
+    state, detail = job_state(job_dir)
+    if state == "done":
+        node["matte_file"].setValue(job_dir + "/matte/matte.%04d.exr")
+        node["loaded"].setValue(True)
+        set_status(node, "solved: " + detail)
+        return
+    text = {"none": "not solved", "running": "still solving: " + detail, "failed": detail}[state]
+    set_status(node, text)
+    if not quiet:
+        nuke.message("MatAnyone2: %s" % text)
+    elif "out of memory" in detail.lower():
+        nuke.message("MatAnyone2 ran out of GPU memory.\nLower 'process size' and solve again.")
+
+
+def open_cache(node):
+    path = node["job_dir"].value()
+    if not os.path.isdir(path):
+        path = cache_root(node)
+    if not os.path.isdir(path):
+        nuke.message("MatAnyone2: nothing has been written yet.")
+    elif sys.platform.startswith("win"):
+        os.startfile(path)
+    else:
+        subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", path])
+
+
+def clear_cache(node):
+    """Delete the job folders this node made, after asking."""
+    history = [p for p in node["job_history"].value().split("|") if p]
+    # job_history only ever holds folders that solve() made
+    folders = [p for p in history if os.path.isdir(p)]
+    if any(job_state(p)[0] == "running" for p in folders):
+        nuke.message("MatAnyone2: a solve is still running. Cancel it first.")
+        return
+    if not folders:
+        nuke.message("MatAnyone2: this node has no job folders to delete.")
+        return
+    if not nuke.ask("Delete %d job folder(s), including the loaded mattes?\n\n%s"
+                    % (len(folders), "\n".join(folders))):
+        return
+    node["loaded"].setValue(False)
+    node["matte_file"].setValue("")
+    with node:
+        read = nuke.toNode("ReadMatte")
+    read.forceValidate()  # Nuke keeps the last matte it read open until the Read is validated again
+    left = delete_folders(folders)
+    node["job_dir"].setValue("")
+    node["job_history"].setValue("|".join(left))
+    set_status(node, "not solved")
+    if left:
+        nuke.message("MatAnyone2: some files are still in use and were not deleted.\n"
+                     "Press 'clear cache' again later.\n\n%s" % "\n".join(left))
+
+
+def delete_folders(folders, seconds=5):
+    """Delete the folders and return the ones that would not go. Windows refuses
+    while Nuke still has a matte open, or a cancelled worker has not exited yet."""
+    nuke.clearRAMCache()
+    end = time.time() + seconds
+    while True:
+        for folder in folders:
+            shutil.rmtree(folder, ignore_errors=True)
+        folders = [f for f in folders if os.path.exists(f)]
+        if not folders or time.time() > end:
+            return folders
+        time.sleep(0.25)

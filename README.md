@@ -5,8 +5,8 @@
 ## Status: work in progress
 
 - **Works:** the worker (`worker/ma2_worker.py`): several people, correction masks, EXR output and LogC3 or linear input. Its job file format is described at the top of the script.
-- **Works:** the Nuke node (`nuke/MatAnyone2.gizmo`) loads mattes into channels.
-- **Does not work yet:** solving from inside Nuke. The node has no buttons yet.
+- **Works:** the Nuke node (`nuke/MatAnyone2.gizmo`) solves from inside Nuke and loads the mattes into channels.
+- **Not built yet:** the job queue and the command line batch tool. Solve one node at a time.
 
 See [PLAN.md](PLAN.md) for what is being built.
 
@@ -20,7 +20,23 @@ cd ST-MATTE_ANYTHING
 .\install_windows.bat
 ```
 
-Test the worker on the sample clip:
+## Use it in Nuke
+
+Add this to `~/.nuke/init.py`, then pick AI > MatAnyone2 from the Nodes menu:
+
+```python
+nuke.pluginAddPath("<your path>/ST-MATTE_ANYTHING/nuke")
+```
+
+1. Connect the plate to `src` and a Roto to `masks`. For several people, give each one a layer named `person_<name>`.
+2. Go to a frame where the mask is good and press **add mask frame**. Add more frames to correct the matte.
+3. Press **solve**. The mattes load when it finishes, or press **load result**.
+
+The alpha holds everyone, and `matte.<name>` holds each person.
+
+## Test
+
+Run the worker on the sample clip:
 
 ```powershell
 venv\Scripts\python.exe worker\ma2_worker.py --frames "MatAnyone2/inputs/video/test-sample1/%05d.jpg" --mask MatAnyone2/inputs/mask/test-sample1.png --first 0 --last 29 --ref 0 --out "out/alpha.%04d.png"
@@ -34,6 +50,7 @@ Run the tests:
 venv\Scripts\python.exe tests\smoke_test.py
 venv\Scripts\python.exe tests\worker_test.py
 venv\Scripts\python.exe tests\node_test.py
+venv\Scripts\python.exe tests\button_test.py
 ```
 
 ## License

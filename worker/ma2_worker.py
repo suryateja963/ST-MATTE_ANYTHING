@@ -36,7 +36,8 @@ import torch
 import OpenEXR
 
 DEFAULTS = {"max_size": 720, "warmup": 10, "erode": 10, "dilate": 10, "blend": 8,
-            "colorspace": "srgb", "out_size": None, "ckpt": None, "device": "auto", "fp16": True}
+            "colorspace": "srgb", "out_size": None, "ckpt": None, "device": "auto", "fp16": True,
+            "skip_empty_masks": False, "cancel_file": None}
 COLORSPACES = ("srgb", "linear", "logc3")
 CKPT_URL = "https://github.com/pq-yang/MatAnyone2/releases/download/v1.0.0/matanyone2.pth"
 
@@ -102,6 +103,8 @@ def load_job(a):
         return path if os.path.isabs(path) else os.path.join(base, path)
 
     job["frames"], job["out"] = absolute(job["frames"]), absolute(job["out"])
+    if job["cancel_file"]:
+        job["cancel_file"] = absolute(job["cancel_file"])
     if job["colorspace"] not in COLORSPACES:
         raise JobError("colorspace must be one of %s" % ", ".join(COLORSPACES))
     if job["last"] < job["first"]:
@@ -282,7 +285,7 @@ def preflight(job):
 
     masks = {}
     for person in job["people"]:
-        for frame, path in person["masks"].items():
+        for frame, path in sorted(person["masks"].items()):
             m = read_mask(path)
             if m.shape[:2] != (H, W):
                 m = cv2.resize(m, (W, H), interpolation=cv2.INTER_NEAREST)
@@ -291,9 +294,15 @@ def preflight(job):
             if job["erode"] > 0:
                 m = cv2.erode((m == 255).astype(np.uint8) * 255, ellipse(job["erode"]))
             if not m.any():
+                if job["skip_empty_masks"]:  # no correction for this person on this frame
+                    continue
                 raise JobError("the mask for %r on frame %d is empty (after erode %d): %s"
                                % (person["name"], frame, job["erode"], path))
             masks[(person["name"], frame)] = m
+        person["masks"] = {f: p for f, p in person["masks"].items() if (person["name"], f) in masks}
+        if not person["masks"]:
+            raise JobError("the masks for %r are empty on every mask frame (after erode %d)"
+                           % (person["name"], job["erode"]))
 
     out_w, out_h = job["out_size"] or (W, H)
     h, w = internal_size(H, W, job["max_size"])
@@ -333,6 +342,11 @@ class Prefetcher:
 
     def close(self):
         self.pool.shutdown(wait=True, cancel_futures=True)
+
+
+def check_cancelled(job):
+    if job["cancel_file"] and os.path.exists(job["cancel_file"]):
+        raise JobError("cancelled")
 
 
 def solve(job, masks, size, internal, out_size, out_dir, work_dir):
@@ -405,6 +419,7 @@ def solve(job, masks, size, internal, out_size, out_dir, work_dir):
                             if weights[f] < 1 and os.path.isfile(part(index, f)):
                                 alpha = alpha + cv2.imread(part(index, f), cv2.IMREAD_UNCHANGED) / 65535.0
                             write_png16(part(index, f), alpha)
+                        check_cancelled(job)
                         done += 1
                         log(f"PROGRESS {done} {total} {person['name']} frame={f}")
                 del proc
@@ -415,6 +430,7 @@ def solve(job, masks, size, internal, out_size, out_dir, work_dir):
 
     as_exr = job["out"].lower().endswith(".exr")
     for f in range(job["first"], job["last"] + 1):
+        check_cancelled(job)
         mattes = []
         for index in range(len(people)):
             alpha = cv2.imread(part(index, f), cv2.IMREAD_UNCHANGED)

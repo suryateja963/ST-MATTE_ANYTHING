@@ -24,12 +24,13 @@ This is the single plan. It was written on 20 December 2026.
 | Part | State |
 |---|---|
 | Worker (Step 3): several people, correction masks, EXR, colour conversion | Passes its tests on an RTX 5060 Laptop (8 GB) |
+| Nuke node (Steps 4 and 5): mattes in channels, and solving with its buttons | Passes its tests in Nuke Non-commercial |
 | Installer, pinned versions, portable paths | Done |
 | Live-action test: 96 HD frames at 900 | 27.6 s, 2.7 GB of GPU memory, one rough mask |
-| Nuke node built by Python | **Fails in Non-commercial.** To be replaced by a `.gizmo` in Step 4 |
+| Nuke node built by Python | Fails in Non-commercial, so the node is a `.gizmo` |
 | Smoke test (Step 1) | Passes on GPU and CPU |
 | Node design spike (Step 2) | Passes in terminal mode and the normal window. A click by hand is still to do |
-| Everything else below | Not started |
+| Queue, command line tool, install (Steps 6 to 8) | Not started |
 
 ## Limits that shape the design
 
@@ -119,13 +120,13 @@ The node only renders the plate and masks and reads the mattes, with no button c
 
 | File | Job | State |
 |---|---|---|
-| `nuke/MatAnyone2.gizmo` | The node | Built (no buttons yet) |
-| `nuke/matanyone2_nuke.py` | Button actions | Rewrite |
+| `nuke/MatAnyone2.gizmo` | The node | Done |
+| `nuke/matanyone2_nuke.py` | Button actions | Done |
 | `nuke/menu.py` | Menu entry | Done |
-| `worker/ma2_worker.py` | Runs the model | Extend |
+| `worker/ma2_worker.py` | Runs the model | Done |
 | `worker/ma2_queue.py` | Runs jobs one at a time | New |
 | `worker/ma2_batch.py` | Command line tool | New |
-| `tests/` | Smoke and feature tests | New |
+| `tests/` | Smoke and feature tests | Done up to Step 5 |
 
 ## Behaviour that must survive the rewrite
 
@@ -208,11 +209,17 @@ Tests: `tests/node_test.py`, in terminal mode with mattes made by the test. Find
 | Open cache | Opens the job folder |
 | Clear cache | Deletes this node's old job folders after confirmation |
 
-- [ ] Solve reports a missing Python, model or GPU, or low disk space, before rendering.
-- [ ] The plate is written in sRGB, set explicitly on the Write node.
-- [ ] Every button works in a large script.
+- [x] Solve reports a missing Python, model or GPU, or low disk space, before rendering.
+- [x] The plate is written in sRGB, set explicitly on the Write node.
+- [x] Every button works in a large script.
 
 Nuke stays busy while it renders the frames for Solve. It is free while the model runs.
+
+Until the queue exists (Step 6), Solve starts the worker itself, so solving two nodes at once would share the GPU. In the normal window a progress bar shows the solve and the result loads when it finishes. If Nuke is closed, the solve carries on, and Load result picks it up.
+
+Tests: `tests/button_test.py`, with real solves in a script of more than 20 nodes; `--gui` checks the automatic load in the normal window. The buttons are pressed by script there, not clicked by hand. Findings:
+- A person can have an empty mask on one mask frame (not yet on screen). The worker skips that one.
+- Nuke keeps the last matte it read open, so Clear cache releases the Read before deleting, and reports anything it cannot delete.
 
 ### 6. Queue
 - [ ] Runs one job at a time and records waiting, running, done or failed.
