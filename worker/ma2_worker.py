@@ -2,76 +2,200 @@
 MatAnyone2 worker for the Nuke plugin.
 
 Runs OUTSIDE Nuke, in its own Python venv that has PyTorch + matanyone2 installed.
-Nuke writes the source frames and a single mask frame to disk, starts this script,
-reads the progress lines it prints, and loads the alpha sequence it writes.
+Nuke writes the source frames and mask frames to disk, starts this script,
+reads the INFO / PROGRESS / DONE / ERROR lines it prints, and loads the result.
 
-Key differences from the stock inference_matanyone2.py:
-  * frames are streamed one at a time (the stock script loads the whole shot into RAM as float32)
-  * the mask can be on ANY frame: the shot is solved forward to the last frame and backward to the first
-  * processing can run at a lower internal resolution; alpha is upscaled back to the plate size
-  * alpha is written as 16-bit PNG, one file per frame, with the original frame numbers
+Two ways to run it:
 
-Usage example:
-  python ma2_worker.py --frames "C:/tmp/shot/src.%04d.png" --mask "C:/tmp/shot/mask.1001.png" ^
-      --first 1001 --last 1100 --ref 1001 --out "C:/tmp/shot/alpha.%04d.png" --max-size 720
+  Job file (several people, correction masks, EXR output):
+    python ma2_worker.py --job path/to/job.json
+
+  Single person, single mask, 16-bit PNG output:
+    python ma2_worker.py --frames "shot/src.%04d.png" --mask "shot/mask.1001.png" ^
+        --first 1001 --last 1100 --ref 1001 --out "shot/alpha.%04d.png" --max-size 720
+
+job.json (paths are relative to the folder holding it):
+    {"frames": "src/src.%04d.png", "first": 1001, "last": 1100,
+     "people": [{"name": "anna", "masks": {"1001": "mask/anna.1001.png"}}],
+     "out": "matte/matte.%04d.exr",
+     "max_size": 900, "blend": 8, "colorspace": "srgb", "out_size": [1920, 1080]}
 """
 import argparse
+import collections
+import concurrent.futures
+import json
 import os
+import re
+import shutil
 import sys
 import time
 
 import cv2
 import numpy as np
 import torch
-import torch.nn.functional as F
+import OpenEXR
+
+DEFAULTS = {"max_size": 720, "warmup": 10, "erode": 10, "dilate": 10, "blend": 8,
+            "colorspace": "srgb", "out_size": None, "ckpt": None, "device": "auto", "fp16": True}
+COLORSPACES = ("srgb", "linear", "logc3")
+CKPT_URL = "https://github.com/pq-yang/MatAnyone2/releases/download/v1.0.0/matanyone2.pth"
+
+
+class JobError(Exception):
+    """A problem with the job or its files, with a message meant for the user."""
 
 
 def log(msg):
     print(msg, flush=True)
 
 
-def parse_args():
+# --------------------------------------------------------------------------- job
+def parse_args(argv=None):
     p = argparse.ArgumentParser(description="MatAnyone2 worker for Nuke")
-    p.add_argument("--frames", required=True, help="printf pattern of input frames, e.g. src.%%04d.png")
-    p.add_argument("--mask", required=True, help="mask image for the reference frame (white = target)")
-    p.add_argument("--first", type=int, required=True)
-    p.add_argument("--last", type=int, required=True)
-    p.add_argument("--ref", type=int, required=True, help="frame number the mask belongs to")
-    p.add_argument("--out", required=True, help="printf pattern for output alpha, e.g. alpha.%%04d.png")
+    p.add_argument("--job", help="job.json; replaces all the options below except --device")
+    p.add_argument("--frames", help="printf pattern of input frames, e.g. src.%%04d.png")
+    p.add_argument("--mask", help="mask image for the reference frame (white = target)")
+    p.add_argument("--first", type=int)
+    p.add_argument("--last", type=int)
+    p.add_argument("--ref", type=int, help="frame number the mask belongs to")
+    p.add_argument("--out", help="printf pattern for output, e.g. alpha.%%04d.png")
     p.add_argument("--ckpt", default=None, help="path to matanyone2.pth (downloaded if missing)")
-    p.add_argument("--max-size", type=int, default=720,
+    p.add_argument("--max-size", type=int, default=DEFAULTS["max_size"],
                    help="process at this short side (px); -1 = full resolution")
-    p.add_argument("--warmup", type=int, default=10)
-    p.add_argument("--erode", type=int, default=10)
-    p.add_argument("--dilate", type=int, default=10)
-    p.add_argument("--device", default="auto", help="auto | cuda | cpu")
+    p.add_argument("--warmup", type=int, default=DEFAULTS["warmup"])
+    p.add_argument("--erode", type=int, default=DEFAULTS["erode"])
+    p.add_argument("--dilate", type=int, default=DEFAULTS["dilate"])
+    p.add_argument("--colorspace", default="srgb", choices=COLORSPACES, help="colour space of the input frames")
+    p.add_argument("--device", default=None, help="auto | cuda | cpu")
     p.add_argument("--no-fp16", action="store_true", help="disable autocast (more VRAM, slower)")
-    return p.parse_args()
+    a = p.parse_args(argv)
+    if not a.job:
+        missing = [n for n in ("frames", "mask", "first", "last", "ref", "out") if getattr(a, n) is None]
+        if missing:
+            p.error("give --job, or all of: " + " ".join("--" + n for n in missing))
+    return a
 
 
-def read_rgb(path):
-    """Read an 8- or 16-bit image and return float32 RGB in 0..1."""
-    img = cv2.imread(path, cv2.IMREAD_UNCHANGED)
-    if img is None:
-        raise FileNotFoundError(path)
-    if img.ndim == 2:
-        img = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
-    img = img[..., :3]
-    scale = 65535.0 if img.dtype == np.uint16 else (1.0 if img.dtype == np.float32 else 255.0)
-    img = img.astype(np.float32) / scale
-    return np.ascontiguousarray(img[..., ::-1].clip(0, 1))  # BGR -> RGB
+def load_job(a):
+    """Turn the command line (or the job file it names) into one job dictionary."""
+    if a.job:
+        try:
+            with open(a.job) as f:
+                raw = json.load(f)
+        except (OSError, ValueError) as e:
+            raise JobError("cannot read job file %s: %s" % (a.job, e))
+        base = os.path.dirname(os.path.abspath(a.job))
+        missing = [k for k in ("frames", "first", "last", "people", "out") if k not in raw]
+        if missing:
+            raise JobError("job file is missing: %s" % ", ".join(missing))
+        job = dict(DEFAULTS, **raw)
+    else:
+        base = os.getcwd()
+        job = dict(DEFAULTS, frames=a.frames, first=a.first, last=a.last, out=a.out, ckpt=a.ckpt,
+                   max_size=a.max_size, warmup=a.warmup, erode=a.erode, dilate=a.dilate,
+                   colorspace=a.colorspace, fp16=not a.no_fp16,
+                   people=[{"name": "person", "masks": {str(a.ref): a.mask}}])
+    if a.device:
+        job["device"] = a.device
+
+    def absolute(path):
+        return path if os.path.isabs(path) else os.path.join(base, path)
+
+    job["frames"], job["out"] = absolute(job["frames"]), absolute(job["out"])
+    if job["colorspace"] not in COLORSPACES:
+        raise JobError("colorspace must be one of %s" % ", ".join(COLORSPACES))
+    if job["last"] < job["first"]:
+        raise JobError("the last frame is before the first frame")
+
+    people = []
+    for person in job["people"]:
+        name = person.get("name", "")
+        if not re.fullmatch(r"[A-Za-z0-9]+", name):
+            raise JobError("person name %r must be letters and digits only" % name)
+        if name in [p["name"] for p in people]:
+            raise JobError("person name %r is used twice" % name)
+        masks = {int(f): absolute(path) for f, path in person.get("masks", {}).items()}
+        if not masks:
+            raise JobError("person %r has no mask" % name)
+        for f in masks:
+            if not job["first"] <= f <= job["last"]:
+                raise JobError("mask frame %d of %r is outside the range %d-%d (--ref must be inside "
+                               "--first..--last)" % (f, name, job["first"], job["last"]))
+        people.append({"name": name, "masks": masks})
+    if not people:
+        raise JobError("the job has no people")
+    job["people"] = people
+
+    ext = os.path.splitext(job["out"])[1].lower()
+    if ext not in (".png", ".exr"):
+        raise JobError("output must be .png or .exr")
+    if ext == ".png" and len(people) > 1:
+        raise JobError("PNG output holds one person; use .exr for %d people" % len(people))
+    return job
+
+
+# --------------------------------------------------------------------------- images
+def highlight_rolloff(x):
+    return np.where(x > 0.8, 0.8 + 0.2 * (1 - np.exp(-(x - 0.8) / 0.2)), x)
+
+
+def linear_to_srgb(x):
+    x = np.clip(highlight_rolloff(np.clip(x, 0, None)), 0, 1)
+    return np.where(x <= 0.0031308, x * 12.92, 1.055 * np.power(np.maximum(x, 1e-8), 1 / 2.4) - 0.055)
+
+
+# ARRI Wide Gamut 3 -> Rec.709 primaries
+AWG3_TO_709 = np.array([[1.617523, -0.537287, -0.080237],
+                        [-0.070573, 1.334613, -0.264040],
+                        [-0.021102, -0.226954, 1.248056]], np.float32)
+
+
+def to_srgb(rgb, colorspace):
+    """Convert to the viewable sRGB image the model expects."""
+    if colorspace == "linear":
+        return linear_to_srgb(rgb).astype(np.float32)
+    if colorspace == "logc3":  # ARRI LogC3, EI 800
+        cut, a, b, c, d, e, f = 0.010591, 5.555556, 0.052272, 0.247190, 0.385537, 5.367655, 0.092809
+        lin = np.where(rgb > e * cut + f, (np.power(10.0, (rgb - d) / c) - b) / a, (rgb - f) / e)
+        return linear_to_srgb(lin.astype(np.float32) @ AWG3_TO_709.T).astype(np.float32)
+    return np.clip(rgb, 0, 1).astype(np.float32)
+
+
+def read_frame(path, colorspace="srgb"):
+    """Read an image and return float32 sRGB in 0..1."""
+    if not os.path.isfile(path):
+        raise JobError("missing frame: %s" % path)
+    if path.lower().endswith(".exr"):
+        with OpenEXR.File(path) as f:
+            channels = f.channels()
+            if "RGB" in channels or "RGBA" in channels:
+                img = channels["RGB" if "RGB" in channels else "RGBA"].pixels[..., :3]
+            elif all(c in channels for c in "RGB"):
+                img = np.stack([channels[c].pixels for c in "RGB"], axis=-1)
+            else:
+                raise JobError("no R, G, B channels in %s" % path)
+            img = img.astype(np.float32)
+    else:
+        img = cv2.imread(path, cv2.IMREAD_UNCHANGED)
+        if img is None:
+            raise JobError("cannot read frame: %s" % path)
+        if img.ndim == 2:
+            img = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
+        scale = 65535.0 if img.dtype == np.uint16 else (1.0 if img.dtype == np.float32 else 255.0)
+        img = img[..., 2::-1].astype(np.float32) / scale  # BGR -> RGB
+    return np.ascontiguousarray(to_srgb(img, colorspace))
 
 
 def read_mask(path):
+    """Read a mask as uint8 0 / 255. Masks are data: no colour conversion."""
     m = cv2.imread(path, cv2.IMREAD_UNCHANGED)
     if m is None:
-        raise FileNotFoundError(path)
+        raise JobError("cannot read mask: %s" % path)
     if m.ndim == 3:
         # Nuke writes the mask into every channel; use alpha if there is one, else the first channel.
         m = m[..., 3] if m.shape[2] == 4 else m[..., 0]
     scale = 65535.0 if m.dtype == np.uint16 else (1.0 if m.dtype == np.float32 else 255.0)
-    m = (m.astype(np.float32) / scale > 0.5).astype(np.uint8) * 255
-    return m
+    return (m.astype(np.float32) / scale > 0.5).astype(np.uint8) * 255
 
 
 def internal_size(h, w, max_size):
@@ -82,100 +206,275 @@ def internal_size(h, w, max_size):
     return max(16, int(round(h * s / 16)) * 16), max(16, int(round(w * s / 16)) * 16)
 
 
-def main():
-    a = parse_args()
-    if a.device == "cpu":  # parts of matanyone2 pick a GPU by themselves, so hide it
-        os.environ["CUDA_VISIBLE_DEVICES"] = "-1"
+def commit(tmp, path):
+    """Put a finished temporary file in place, checking that it really was written."""
+    if not os.path.isfile(tmp) or os.path.getsize(tmp) == 0:
+        raise JobError("could not write %s (disk full?)" % path)
+    os.replace(tmp, path)
+
+
+def write_png16(path, values):
+    tmp = path[:-4] + ".tmp.png"
+    if not cv2.imwrite(tmp, (np.clip(values, 0, 1) * 65535.0 + 0.5).astype(np.uint16)):
+        raise JobError("could not write %s (disk full?)" % path)
+    commit(tmp, path)
+
+
+def write_exr(path, channels):
+    tmp = path[:-4] + ".tmp.exr"
+    header = {"compression": OpenEXR.ZIP_COMPRESSION, "type": OpenEXR.scanlineimage}
+    with OpenEXR.File(header, {k: v.astype(np.float16) for k, v in channels.items()}) as f:
+        f.write(tmp)
+    commit(tmp, path)
+
+
+# --------------------------------------------------------------------------- planning
+def plan_passes(mask_frames, first, last, blend):
+    """
+    Decide which solves produce which frames.
+
+    Returns a list of (mask_frame, step, {frame: weight}). step is +1 (forward)
+    or -1 (backward). For every frame in first..last the weights add up to 1.
+    Between two masks the forward solve from the earlier one crossfades into the
+    backward solve from the later one, around the midpoint.
+    """
+    marks = sorted(mask_frames)
+    passes = collections.OrderedDict()
+
+    def give(mark, step, frame, weight):
+        if weight > 0:
+            passes.setdefault((mark, step), {})[frame] = weight
+
+    for f in range(first, last + 1):
+        if f < marks[0]:
+            give(marks[0], -1, f, 1.0)
+        elif f >= marks[-1]:
+            give(marks[-1], +1, f, 1.0)
+        else:
+            a, b = next((a, b) for a, b in zip(marks, marks[1:]) if a <= f < b)
+            length = min(max(blend, 0), b - a)
+            middle = (a + b) / 2.0
+            if length == 0:
+                w = 0.0 if f < middle else 1.0
+            else:
+                w = min(1.0, max(0.0, (f - (middle - length / 2.0)) / length))
+            if f == a:
+                w = 0.0
+            give(a, +1, f, 1.0 - w)
+            give(b, -1, f, w)
+    return [(mark, step, frames) for (mark, step), frames in passes.items()]
+
+
+def pass_sequence(mark, step, weights):
+    """Frames a solve has to step through: from its mask to the farthest frame it contributes to."""
+    end = max(weights) if step > 0 else min(weights)
+    return list(range(mark, end + step, step))
+
+
+# --------------------------------------------------------------------------- run
+def preflight(job):
+    """Fail early, before the model loads, with a message the user can act on."""
+    for f in range(job["first"], job["last"] + 1):
+        if not os.path.isfile(job["frames"] % f):
+            raise JobError("missing frame: %s" % (job["frames"] % f))
+    first = read_frame(job["frames"] % job["first"])
+    H, W = first.shape[:2]
+
+    masks = {}
+    for person in job["people"]:
+        for frame, path in person["masks"].items():
+            m = read_mask(path)
+            if m.shape[:2] != (H, W):
+                m = cv2.resize(m, (W, H), interpolation=cv2.INTER_NEAREST)
+            if job["dilate"] > 0:
+                m = cv2.dilate((m != 0).astype(np.uint8) * 255, ellipse(job["dilate"]))
+            if job["erode"] > 0:
+                m = cv2.erode((m == 255).astype(np.uint8) * 255, ellipse(job["erode"]))
+            if not m.any():
+                raise JobError("the mask for %r on frame %d is empty (after erode %d): %s"
+                               % (person["name"], frame, job["erode"], path))
+            masks[(person["name"], frame)] = m
+
+    out_w, out_h = job["out_size"] or (W, H)
+    h, w = internal_size(H, W, job["max_size"])
+    frames = job["last"] - job["first"] + 1
+    people = len(job["people"])
+    need = frames * 2 * (people * h * w + (people + 1) * out_h * out_w) + 200 * 2 ** 20
+    out_dir = os.path.dirname(os.path.abspath(job["out"] % job["first"]))
+    os.makedirs(out_dir, exist_ok=True)
+    free = shutil.disk_usage(out_dir).free
+    if free < need:
+        raise JobError("not enough disk space in %s: %.1f GB free, up to %.1f GB needed"
+                       % (out_dir, free / 2 ** 30, need / 2 ** 30))
+    return masks, (H, W), (h, w), (out_h, out_w), out_dir
+
+
+def ellipse(size):
+    return cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (size, size))
+
+
+class Prefetcher:
+    """Loads the next frames on a background thread while the GPU works on this one."""
+
+    def __init__(self, load, frames, depth=2):
+        self.pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+        self.load, self.todo, self.depth = load, collections.deque(frames), depth
+        self.pending = collections.deque()
+        self.fill()
+
+    def fill(self):
+        while self.todo and len(self.pending) < self.depth:
+            self.pending.append(self.pool.submit(self.load, self.todo.popleft()))
+
+    def next(self):
+        result = self.pending.popleft().result()
+        self.fill()
+        return result
+
+    def close(self):
+        self.pool.shutdown(wait=True, cancel_futures=True)
+
+
+def solve(job, masks, size, internal, out_size, out_dir, work_dir):
     from matanyone2.inference.inference_core import InferenceCore
     from matanyone2.utils.get_default_model import get_matanyone2_model
     from matanyone2.utils.download_util import load_file_from_url
-    from matanyone2.utils.inference_utils import gen_dilate, gen_erosion
 
-    if a.device == "auto":
+    if job["device"] == "auto":
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     else:
-        device = torch.device(a.device)
+        device = torch.device(job["device"])
     log(f"INFO device={device} torch={torch.__version__}")
     if device.type == "cuda":
         log(f"INFO gpu={torch.cuda.get_device_name(0)} "
             f"vram={torch.cuda.get_device_properties(0).total_memory / 2**30:.1f}GB")
 
-    ckpt = a.ckpt
+    ckpt = job["ckpt"]
     if not ckpt or not os.path.isfile(ckpt):
-        ckpt = load_file_from_url(
-            "https://github.com/pq-yang/MatAnyone2/releases/download/v1.0.0/matanyone2.pth",
-            os.path.join(os.path.dirname(os.path.abspath(__file__)), "pretrained_models"))
+        ckpt = load_file_from_url(CKPT_URL, os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                                         "pretrained_models"))
     model = get_matanyone2_model(ckpt, device)
 
-    if not (a.first <= a.ref <= a.last):
-        raise ValueError("--ref must be inside --first..--last")
+    (H, W), (h, w), (out_h, out_w) = size, internal, out_size
+    people = job["people"]
+    log(f"INFO plate={W}x{H} internal={w}x{h} output={out_w}x{out_h} people={len(people)}")
 
-    # Reference frame + mask, at internal resolution
-    ref_rgb = read_rgb(a.frames % a.ref)
-    H, W = ref_rgb.shape[:2]
-    h, w = internal_size(H, W, a.max_size)
-    log(f"INFO plate={W}x{H} internal={w}x{h}")
+    plans = [plan_passes(p["masks"], job["first"], job["last"], job["blend"]) for p in people]
+    total_frames = job["last"] - job["first"] + 1
+    total = sum(len(pass_sequence(*item)) for plan in plans for item in plan) + total_frames
+    done = 0
 
-    mask = read_mask(a.mask)
-    if mask.shape[:2] != (H, W):
-        mask = cv2.resize(mask, (W, H), interpolation=cv2.INTER_NEAREST)
-    if a.dilate > 0:
-        mask = gen_dilate(mask, a.dilate, a.dilate)
-    if a.erode > 0:
-        mask = gen_erosion(mask, a.erode, a.erode)
-    mask = cv2.resize(mask.astype(np.float32), (w, h), interpolation=cv2.INTER_NEAREST)
-    mask_t = torch.from_numpy(mask).float().to(device)
+    def to_small(frame):
+        rgb = read_frame(job["frames"] % frame, job["colorspace"])
+        if rgb.shape[:2] != (H, W):
+            raise JobError("frame %d is %dx%d, the first frame is %dx%d" % (frame, rgb.shape[1], rgb.shape[0], W, H))
+        if (h, w) != (H, W):
+            rgb = cv2.resize(rgb, (w, h), interpolation=cv2.INTER_AREA)
+        return rgb
 
     def to_tensor(rgb):
-        if rgb.shape[:2] != (h, w):
-            rgb = cv2.resize(rgb, (w, h), interpolation=cv2.INTER_AREA)
         return torch.from_numpy(rgb).permute(2, 0, 1).float().to(device)
 
-    # forward pass ref..last, backward pass ref-1..first (backward re-seeds from the same mask)
-    passes = [list(range(a.ref, a.last + 1))]
-    if a.ref > a.first:
-        passes.append([a.ref] + list(range(a.ref - 1, a.first - 1, -1)))
-    total = a.last - a.first + 1
-    done = 0
-    os.makedirs(os.path.dirname(os.path.abspath(a.out % a.first)), exist_ok=True)
+    def part(index, frame):
+        return os.path.join(work_dir, "p%d_%d.png" % (index, frame))
 
-    use_amp = device.type == "cuda" and not a.no_fp16
-    t0 = time.time()
-    for pi, frames in enumerate(passes):
-        proc = InferenceCore(model, cfg=model.cfg, device=device)
-        ref_t = to_tensor(ref_rgb)
-        with torch.inference_mode(), torch.amp.autocast(device_type=device.type, enabled=use_amp):
-            # seed memory with the mask, then warm up on the reference frame (same as the official script)
-            proc.step(ref_t, mask_t, objects=[1])
-            out = proc.step(ref_t, first_frame_pred=True)
-            for _ in range(a.warmup):
-                out = proc.step(ref_t, first_frame_pred=True)
-            for i, f in enumerate(frames):
-                if i > 0:  # frames[0] is the reference frame, already solved by the warmup
-                    out = proc.step(to_tensor(read_rgb(a.frames % f)))
-                if pi == 1 and i == 0:
-                    continue  # ref frame already written by the forward pass
-                alpha = proc.output_prob_to_mask(out).float().clamp(0, 1)
-                if (h, w) != (H, W):
-                    alpha = F.interpolate(alpha[None, None], size=(H, W), mode="bilinear",
-                                          align_corners=False)[0, 0]
-                a16 = (alpha.cpu().numpy() * 65535.0 + 0.5).astype(np.uint16)
-                cv2.imwrite(a.out % f, a16)
-                done += 1
-                log(f"PROGRESS {done} {total} frame={f}")
-        del proc
-        if device.type == "cuda":
-            torch.cuda.empty_cache()
+    use_amp = device.type == "cuda" and job["fp16"]
+    for index, (person, plan) in enumerate(zip(people, plans)):
+        for mark, step, weights in plan:
+            sequence = pass_sequence(mark, step, weights)
+            loader = Prefetcher(to_small, sequence)
+            try:
+                proc = InferenceCore(model, cfg=model.cfg, device=device)
+                mask = cv2.resize(masks[(person["name"], mark)].astype(np.float32), (w, h),
+                                  interpolation=cv2.INTER_NEAREST)
+                mask_t = torch.from_numpy(mask).float().to(device)
+                with torch.inference_mode(), torch.amp.autocast(device_type=device.type, enabled=use_amp):
+                    for i, f in enumerate(sequence):
+                        image = to_tensor(loader.next())
+                        if i == 0:
+                            # seed memory with the mask, then warm up on that frame (as the official script does)
+                            proc.step(image, mask_t, objects=[1])
+                            out = proc.step(image, first_frame_pred=True)
+                            for _ in range(job["warmup"]):
+                                out = proc.step(image, first_frame_pred=True)
+                        else:
+                            out = proc.step(image)
+                        if f in weights:
+                            alpha = proc.output_prob_to_mask(out).float().clamp(0, 1).cpu().numpy()
+                            alpha = alpha * weights[f]
+                            if weights[f] < 1 and os.path.isfile(part(index, f)):
+                                alpha = alpha + cv2.imread(part(index, f), cv2.IMREAD_UNCHANGED) / 65535.0
+                            write_png16(part(index, f), alpha)
+                        done += 1
+                        log(f"PROGRESS {done} {total} {person['name']} frame={f}")
+                del proc
+            finally:
+                loader.close()
+            if device.type == "cuda":
+                torch.cuda.empty_cache()
 
-    msg = f"DONE frames={done} seconds={time.time() - t0:.1f}"
+    as_exr = job["out"].lower().endswith(".exr")
+    for f in range(job["first"], job["last"] + 1):
+        mattes = []
+        for index in range(len(people)):
+            alpha = cv2.imread(part(index, f), cv2.IMREAD_UNCHANGED)
+            if alpha is None:
+                raise JobError("lost an intermediate file for frame %d" % f)
+            alpha = alpha.astype(np.float32) / 65535.0
+            if (h, w) != (out_h, out_w):
+                alpha = cv2.resize(alpha, (out_w, out_h), interpolation=cv2.INTER_LINEAR)
+            mattes.append(alpha)
+        if as_exr:
+            channels = {"matte.%s" % p["name"]: m for p, m in zip(people, mattes)}
+            channels["A"] = np.max(np.stack(mattes), axis=0)
+            write_exr(job["out"] % f, channels)
+        else:
+            write_png16(job["out"] % f, mattes[0])
+        done += 1
+        log(f"PROGRESS {done} {total} writing frame={f}")
+
+    message = f"DONE frames={total_frames}"
     if device.type == "cuda":
-        msg += f" peak_vram={torch.cuda.max_memory_allocated() / 2**30:.2f}GB"
-    log(msg)
+        message += f" peak_vram={torch.cuda.max_memory_allocated() / 2**30:.2f}GB"
+    return message
+
+
+def run(job):
+    masks, size, internal, out_size, out_dir = preflight(job)
+
+    # A marker that stays behind if this run is cancelled or crashes, so that
+    # half-written output is never mistaken for a finished solve.
+    name = os.path.basename(job["out"]).split(".")[0]
+    marker = os.path.join(out_dir, name + ".incomplete")
+    with open(marker, "w") as f:
+        f.write("this output is not finished\n")
+    work_dir = os.path.join(out_dir, "." + name + "_work")
+    shutil.rmtree(work_dir, ignore_errors=True)  # left over from a killed run
+    os.makedirs(work_dir)
+
+    started = time.time()
+    try:
+        message = solve(job, masks, size, internal, out_size, out_dir, work_dir)
+    finally:
+        shutil.rmtree(work_dir, ignore_errors=True)
+    os.remove(marker)
+    log("%s seconds=%.1f" % (message, time.time() - started))
+
+
+def main():
+    a = parse_args()
+    job = load_job(a)
+    if job["device"] == "cpu":  # parts of matanyone2 pick a GPU by themselves, so hide it
+        os.environ["CUDA_VISIBLE_DEVICES"] = "-1"
+    run(job)
 
 
 if __name__ == "__main__":
     try:
         main()
+    except JobError as e:
+        log(f"ERROR {e}")
+        sys.exit(1)
     except Exception as e:  # make the failure readable from Nuke
         log(f"ERROR {type(e).__name__}: {e}")
         sys.exit(1)

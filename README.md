@@ -4,7 +4,7 @@
 
 ## Status: work in progress
 
-- **Works:** the worker (`worker/ma2_worker.py`), for one person from one mask on any frame.
+- **Works:** the worker (`worker/ma2_worker.py`): several people, correction masks, EXR output and LogC3 or linear input. Its job file format is described at the top of the script.
 - **Does not work yet:** the Nuke node in Nuke Non-commercial, because of its Python node limit.
 
 See [PLAN.md](PLAN.md) for what is being built.
@@ -26,6 +26,13 @@ venv\Scripts\python.exe worker\ma2_worker.py --frames "MatAnyone2/inputs/video/t
 ```
 
 The model file (141 MB) downloads on the first run.
+
+Run the tests:
+
+```powershell
+venv\Scripts\python.exe tests\smoke_test.py
+venv\Scripts\python.exe tests\worker_test.py
+```
 
 ## License
 

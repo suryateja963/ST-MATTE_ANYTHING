@@ -23,7 +23,7 @@ This is the single plan. It was written on 20 December 2026.
 
 | Part | State |
 |---|---|
-| Worker: one person, one mask on any frame | Works on an RTX 5060 Laptop (8 GB) |
+| Worker (Step 3): several people, correction masks, EXR, colour conversion | Passes its tests on an RTX 5060 Laptop (8 GB) |
 | Installer, pinned versions, portable paths | Done |
 | Live-action test: 96 HD frames at 900 | 27.6 s, 2.7 GB of GPU memory, one rough mask |
 | Nuke node built by Python | **Fails in Non-commercial.** To be replaced by a `.gizmo` in Step 4 |
@@ -174,14 +174,16 @@ Findings: a button press has a limit of 10 lookups. Fetching the node's own inpu
 If any of these fails, use the fallback design or revise the plan before going on.
 
 ### 3. Worker
-- [ ] Reads `job.json`; old command line options still work.
-- [ ] Writes multichannel EXR (adds an EXR library to `requirements.txt`).
-- [ ] Solves several people, one at a time.
-- [ ] Correction masks: solves both ways from each mask and blends where they meet, with no visible jump.
-- [ ] Reads the next frame while the GPU works.
-- [ ] Stops with a clear message on an empty mask, a missing frame or low disk space.
-- [ ] Checks that every file was written.
-- [ ] Removes or marks partial output after a cancel or crash.
+- [x] Reads `job.json`; old command line options still work.
+- [x] Writes multichannel EXR (adds an EXR library to `requirements.txt`).
+- [x] Solves several people, one at a time.
+- [x] Correction masks: solves both ways from each mask and blends where they meet, with no visible jump.
+- [x] Reads the next frame while the GPU works.
+- [x] Stops with a clear message on an empty mask, a missing frame or low disk space.
+- [x] Checks that every file was written.
+- [x] Removes or marks partial output after a cancel or crash.
+
+Tests: `tests/worker_test.py`. Two people were tested with the sample clip beside its mirror image, so people who overlap are still untested. A live-action shot read from 4096x2312 LogC3 EXR took 131 s for 96 frames, against 28 s from pre-converted HD PNG, so reading and converting large EXRs is the slow part.
 
 ### 4. The full node
 Inputs `src` and `masks`; scale-down to HD for larger plates; a pass-through until a result is loaded.

@@ -1,0 +1,217 @@
+"""
+Feature tests for the worker: several people, correction masks, EXR and colour
+handling, and the failure messages. Uses the public MatAnyone2 sample clip.
+
+  venv\\Scripts\\python.exe tests\\worker_test.py
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+import cv2
+import numpy as np
+import OpenEXR
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "worker"))
+import ma2_worker  # noqa: E402
+
+WORKER = os.path.join(ROOT, "worker", "ma2_worker.py")
+CLIP = os.path.join(ROOT, "MatAnyone2", "inputs", "video", "test-sample1", "%05d.jpg")
+MASK = os.path.join(ROOT, "MatAnyone2", "inputs", "mask", "test-sample1.png")
+FRAMES = 30
+results = []
+
+
+def check(name, ok, detail=""):
+    results.append(ok)
+    print("%s  %s %s" % ("PASS" if ok else "FAIL", name, detail), flush=True)
+
+
+def run(job_dir, job, env=None):
+    path = os.path.join(job_dir, "job.json")
+    with open(path, "w") as f:
+        json.dump(job, f)
+    return subprocess.run([sys.executable, WORKER, "--job", path], capture_output=True, text=True,
+                          env=dict(os.environ, **(env or {})))
+
+
+def channels(path):
+    with OpenEXR.File(path, separate_channels=True) as f:
+        return {k: np.array(v.pixels, np.float32) for k, v in f.channels().items()}
+
+
+def iou(a, b):
+    a, b = a > 0.5, b > 0.5
+    return float((a & b).sum()) / max(1, int((a | b).sum()))
+
+
+def test_planning():
+    ok = True
+    for marks in ([0], [15], [29], [0, 29], [5, 6], [3, 12, 25], [10, 20]):
+        for blend in (0, 1, 8, 100):
+            total = np.zeros(FRAMES)
+            for mark, step, weights in ma2_worker.plan_passes(marks, 0, FRAMES - 1, blend):
+                sequence = ma2_worker.pass_sequence(mark, step, weights)
+                ok &= sequence[0] == mark and set(weights) <= set(sequence)
+                for f, w in weights.items():
+                    total[f] += w
+            ok &= bool(np.allclose(total, 1))
+    check("planning: every frame's weights add up to 1", ok)
+
+
+def test_colour():
+    grey = ma2_worker.to_srgb(np.full((1, 1, 3), 0.391, np.float32), "logc3")[0, 0]
+    check("colour: LogC3 18% grey lands near sRGB 0.46", bool(np.all(np.abs(grey - 0.46) < 0.01)), str(grey.round(3)))
+    lin = ma2_worker.to_srgb(np.full((1, 1, 3), 0.18, np.float32), "linear")[0, 0, 0]
+    check("colour: linear 18% grey lands near sRGB 0.46", abs(float(lin) - 0.461) < 0.01, "%.3f" % lin)
+
+
+def two_people(folder):
+    """The sample clip beside its mirror image: a plate with two people."""
+    os.makedirs(folder + "/src")
+    for i in range(FRAMES):
+        img = cv2.imread(CLIP % i)
+        cv2.imwrite(folder + "/src/src.%04d.png" % (1001 + i), np.hstack([img, img[:, ::-1]]))
+    m = cv2.imread(MASK, cv2.IMREAD_GRAYSCALE)
+    empty = np.zeros_like(m)
+    cv2.imwrite(folder + "/anna.png", np.hstack([m, empty]))
+    cv2.imwrite(folder + "/ben.png", np.hstack([empty, m[:, ::-1]]))
+    return m.shape[1]
+
+
+def test_two_people(folder):
+    width = two_people(folder)
+    r = run(folder, {"frames": "src/src.%04d.png", "first": 1001, "last": 1030, "out": "matte/matte.%04d.exr",
+                     "people": [{"name": "anna", "masks": {"1001": "anna.png"}},
+                                {"name": "ben", "masks": {"1001": "ben.png"}}]})
+    if r.returncode != 0:
+        return check("two people: solve", False, r.stdout[-800:])
+    written = sorted(f for f in os.listdir(folder + "/matte"))
+    check("two people: 30 EXR frames and nothing left over", len(written) == FRAMES
+          and all(f.endswith(".exr") for f in written), "%d files" % len(written))
+    c = channels(folder + "/matte/matte.1001.exr")
+    check("two people: channels", sorted(c) == ["A", "matte.anna", "matte.ben"], str(sorted(c)))
+    for name in ("anna", "ben"):
+        score = iou(c["matte." + name], cv2.imread(folder + "/%s.png" % name, 0) / 255.0)
+        check("two people: %s overlaps their mask (IoU >= 0.9)" % name, score >= 0.9, "%.3f" % score)
+    check("two people: each matte stays on its own side",
+          c["matte.anna"][:, width:].mean() < 0.005 and c["matte.ben"][:, :width].mean() < 0.005)
+    check("two people: A is the maximum of both", np.allclose(c["A"], np.maximum(c["matte.anna"], c["matte.ben"])))
+
+
+def test_correction_masks(folder):
+    os.makedirs(folder + "/one")
+    base = {"frames": CLIP, "first": 0, "last": FRAMES - 1, "out": "one/matte.%04d.exr",
+            "people": [{"name": "anna", "masks": {"0": MASK}}]}
+    r = run(folder, base)
+    if r.returncode != 0:
+        return check("correction masks: first solve", False, r.stdout[-800:])
+    first = [channels(folder + "/one/matte.%04d.exr" % i)["matte.anna"] for i in range(FRAMES)]
+
+    reference = np.load(os.path.join(ROOT, "tests", "reference.npz"))["alpha"] / 65535.0
+    small = np.stack([cv2.resize(a, (160, 90), interpolation=cv2.INTER_AREA) for a in first])
+    diff = float(np.abs(small - reference).mean(axis=(1, 2)).max())
+    check("job file and EXR match the saved reference", diff <= 0.005, "%.5f" % diff)
+
+    cv2.imwrite(folder + "/second.png", (first[20] > 0.5).astype(np.uint8) * 255)
+    r = run(folder, dict(base, out="two/matte.%04d.exr", erode=0, dilate=0, blend=8,
+                         people=[{"name": "anna", "masks": {"0": MASK, "20": "second.png"}}]))
+    if r.returncode != 0:
+        return check("correction masks: solve", False, r.stdout[-800:])
+    both = [channels(folder + "/two/matte.%04d.exr" % i)["matte.anna"] for i in range(FRAMES)]
+    change = [float(np.abs(both[i] - both[i - 1]).mean()) for i in range(1, FRAMES)]
+    median = float(np.median(change))
+    seam = max(change[5:16])  # the crossfade covers frames 6 to 14
+    check("correction masks: no jump at the seam (<= 2x median change)", seam <= 2 * median,
+          "seam %.5f, median %.5f" % (seam, median))
+    used = float(np.abs(both[19] - first[19]).mean())
+    check("correction masks: the second mask changes the frames near it", used > 0, "%.5f" % used)
+
+
+def test_exr_input(folder):
+    os.makedirs(folder + "/exr")
+    for i in range(3):
+        rgb = cv2.imread(CLIP % i)[..., ::-1].astype(np.float32) / 255.0
+        linear = np.where(rgb <= 0.04045, rgb / 12.92, ((rgb + 0.055) / 1.055) ** 2.4).astype(np.float16)
+        with OpenEXR.File({"type": OpenEXR.scanlineimage}, {"RGB": linear}) as f:
+            f.write(folder + "/exr/src.%04d.exr" % i)
+    r = run(folder, {"frames": "exr/src.%04d.exr", "first": 0, "last": 2, "out": "exrout/matte.%04d.exr",
+                     "colorspace": "linear", "out_size": [640, 360],
+                     "people": [{"name": "anna", "masks": {"0": MASK}}]})
+    if r.returncode != 0:
+        return check("linear EXR input", False, r.stdout[-800:])
+    a = channels(folder + "/exrout/matte.0002.exr")["A"]
+    score = iou(a, cv2.resize(cv2.imread(MASK, 0), (640, 360)) / 255.0)
+    check("linear EXR input, output at a chosen size", a.shape == (360, 640) and score >= 0.9, "IoU %.3f" % score)
+
+
+def test_failures(folder):
+    cv2.imwrite(folder + "/empty.png", np.zeros((720, 1280), np.uint8))
+    good = {"frames": CLIP, "first": 0, "last": 4, "out": "bad/matte.%04d.exr",
+            "people": [{"name": "anna", "masks": {"0": MASK}}]}
+    cases = [
+        ("empty mask", dict(good, people=[{"name": "anna", "masks": {"0": "empty.png"}}]), "is empty"),
+        ("missing frame", dict(good, last=99), "missing frame"),
+        ("mask frame out of range", dict(good, people=[{"name": "anna", "masks": {"9": MASK}}]), "outside the range"),
+        ("bad name", dict(good, people=[{"name": "a b", "masks": {"0": MASK}}]), "letters and digits"),
+        ("PNG with two people", dict(good, out="bad/a.%04d.png", people=[
+            {"name": "a", "masks": {"0": MASK}}, {"name": "b", "masks": {"0": MASK}}]), "use .exr"),
+    ]
+    for name, job, expected in cases:
+        r = run(folder, job)
+        errors = [l for l in r.stdout.splitlines() if l.startswith("ERROR")]
+        check("stops on " + name, r.returncode == 1 and bool(errors) and expected in errors[0],
+              errors[0][:90] if errors else r.stdout[-200:])
+
+    # low disk space, faked so that no disk has to be filled
+    real = shutil.disk_usage
+    shutil.disk_usage = lambda path: real(path)._replace(free=1024)
+    try:
+        ma2_worker.preflight(ma2_worker.load_job(ma2_worker.parse_args(
+            ["--frames", CLIP, "--mask", MASK, "--first", "0", "--last", "4", "--ref", "0",
+             "--out", folder + "/bad/a.%04d.png"])))
+        check("stops on low disk space", False)
+    except ma2_worker.JobError as e:
+        check("stops on low disk space", "not enough disk space" in str(e))
+    finally:
+        shutil.disk_usage = real
+
+
+def test_cancel(folder):
+    path = folder + "/cancel.json"
+    with open(path, "w") as f:
+        json.dump({"frames": CLIP, "first": 0, "last": FRAMES - 1, "out": "cancel/matte.%04d.exr",
+                   "people": [{"name": "anna", "masks": {"0": MASK}}]}, f)
+    p = subprocess.Popen([sys.executable, "-u", WORKER, "--job", path], stdout=subprocess.PIPE, text=True)
+    for line in p.stdout:
+        if line.startswith("PROGRESS 3 "):
+            p.kill()
+            break
+    p.wait()
+    left = os.listdir(folder + "/cancel")
+    check("cancel: output is marked incomplete and has no frames",
+          "matte.incomplete" in left and not any(f.endswith(".exr") for f in left), str(left))
+    r = run(folder, json.load(open(path)))
+    left = os.listdir(folder + "/cancel")
+    check("cancel: the next run cleans up and finishes",
+          r.returncode == 0 and len(left) == FRAMES and all(f.endswith(".exr") for f in left), "%d files" % len(left))
+
+
+def main():
+    test_planning()
+    test_colour()
+    with tempfile.TemporaryDirectory() as root:
+        for test in (test_two_people, test_correction_masks, test_exr_input, test_failures, test_cancel):
+            folder = os.path.join(root, test.__name__).replace("\\", "/")
+            os.makedirs(folder)
+            test(folder)
+    print("%d of %d passed" % (sum(results), len(results)))
+    return 0 if all(results) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
