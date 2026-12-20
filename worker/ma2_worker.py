@@ -422,6 +422,10 @@ def solve(job, masks, size, internal, out_size, out_dir, work_dir):
                             if weights[f] < 1 and os.path.isfile(part(index, f)):
                                 alpha = alpha + cv2.imread(part(index, f), cv2.IMREAD_UNCHANGED) / 65535.0
                             write_png16(part(index, f), alpha)
+                        if device.type == "cuda":
+                            # Without this PyTorch's cache grows until the card is full, Windows spills
+                            # into system memory and each frame takes over ten times as long.
+                            torch.cuda.empty_cache()
                         check_cancelled(job)
                         done += 1
                         log(f"PROGRESS {done} {total} {person['name']} frame={f}")

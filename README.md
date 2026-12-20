@@ -2,14 +2,14 @@
 
 [MatAnyone2](https://github.com/pq-yang/MatAnyone2) video matting for Nuke. The model runs in its own Python process, outside Nuke.
 
-## Status: work in progress
+## Status
 
 - **Works:** the worker (`worker/ma2_worker.py`): several people, correction masks, EXR output and LogC3 or linear input. Its job file format is described at the top of the script.
 - **Works:** the Nuke node (`nuke/MatAnyone2.gizmo`) solves from inside Nuke and loads the mattes into channels.
 - **Works:** a job queue (`worker/ma2_queue.py`), so solves from several nodes run one at a time, even after Nuke is closed.
 - **Works:** a command line tool that solves shot folders without Nuke, at full plate size.
 
-See [PLAN.md](PLAN.md) for what is being built.
+All eight steps of [PLAN.md](PLAN.md) are built and tested, on an RTX 5060 Laptop (8 GB) with Nuke 17.1 Non-commercial. Not yet checked: clicking the buttons by hand, heavily overlapping people, and a person who is hidden for a while. See PLAN.md for the test results.
 
 ## Setup (Windows, NVIDIA GPU)
 

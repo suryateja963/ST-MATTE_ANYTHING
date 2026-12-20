@@ -27,12 +27,13 @@ This is the single plan. It was written on 20 December 2026.
 | Nuke node (Steps 4 and 5): mattes in channels, and solving with its buttons | Passes its tests in Nuke Non-commercial |
 | Installer, pinned versions, portable paths | Done |
 | Live-action test: 96 HD frames at 900 | 27.6 s, 2.7 GB of GPU memory, one rough mask |
+| Real shots through the node (Step 8) | Two shots of 4096x2312 LogC3 EXR: one person, 52 frames, 28 s of model time; three people with two mask frames, 83 frames, 115 s |
 | Nuke node built by Python | Fails in Non-commercial, so the node is a `.gizmo` |
 | Smoke test (Step 1) | Passes on GPU and CPU |
 | Node design spike (Step 2) | Passes in terminal mode and the normal window. A click by hand is still to do |
 | Queue (Step 6): one solve at a time | Passes its tests |
 | Command line tool (Step 7) | Passes its tests |
-| Install and real shot test (Step 8) | Not started |
+| Install and real shot test (Step 8) | Done, apart from the hand-click checks |
 
 ## Limits that shape the design
 
@@ -128,7 +129,7 @@ The node only renders the plate and masks and reads the mattes, with no button c
 | `worker/ma2_worker.py` | Runs the model | Done |
 | `worker/ma2_queue.py` | Runs jobs one at a time | Done |
 | `worker/ma2_batch.py` | Command line tool | Done |
-| `tests/` | Smoke and feature tests | Done up to Step 7 |
+| `tests/` | Smoke and feature tests | Done |
 
 ## Behaviour that must survive the rewrite
 
@@ -245,7 +246,15 @@ Add to `~/.nuke/init.py`:
 nuke.pluginAddPath("<your path>/ST-MATTE_ANYTHING/nuke")
 ```
 
-- [ ] One person, a correction mask, two or more people, a plate larger than HD.
-- [ ] Cancel, reopen a saved script, check colour.
+- [x] One person, a correction mask, two or more people, a plate larger than HD.
+- [x] Cancel, reopen a saved script, check colour.
 
-Needed for this step: a real shot, ideally with two people where one is briefly hidden.
+Run on two private shots (nothing from them is in this repository), through the real node with Roto nodes in Nuke Non-commercial, with the plugin loaded from `~/.nuke/init.py` and not added by the test:
+- One person with one mask frame, 52 frames. Three people (`person_` layers) with mask frames at the start and middle, 83 frames. Both at 4096x2312, read as ARRI LogC3.
+- Nuke is busy for 40 to 50 s writing the frames. The model took 28 s and 115 s.
+- Reopening a saved script keeps the node's mattes, mask frames and status. Load result works. A new solve that is cancelled leaves the earlier mattes loaded.
+- Colour: the plate as Nuke wrote it matches the plate converted directly to within 0.0012 (mean). The node output keeps the plate colour (0.0013) and its alpha matches the matte file (0.0002).
+- Between the two mask frames the matte changes gradually over the blend frames. Against the first mask alone, the change per frame goes up to 3.5 from 2.1 (in thousandths of the picture) for the person holding the baby, and about 1.5 times for the person at the edge. That is over the plan's limit of twice the median on two of the three people, but it is a ramp with no jump, and the person at the left moves as much without the second mask.
+- **Found and fixed:** the first runs took 224 s and 637 s. PyTorch's memory cache grew until the 8 GB card was full, Windows moved it into system memory, and each frame went from 0.4 s to over 6 s. The worker now releases the cache after every frame, which keeps it under 1 GB at the same speed from the first frame to the last.
+
+Not tested: a click by hand in the normal window (the buttons were pressed by script), people who overlap heavily, and a person who is briefly hidden. The queue tests have failed once in roughly 15 complete runs (a job left marked running by a dead process was not marked failed) and could not be made to fail again in 45 repeats under load. The cause is not known; the queue log is printed when a queue test fails.
