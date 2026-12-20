@@ -29,6 +29,7 @@ import nuke, json, os, time
 nuke.pluginAddPath(@ROOT@ + "/nuke")
 import matanyone2_nuke as m
 work = @WORK@
+os.environ["MA2_QUEUE"] = work + "/queue"  # leave the real queue alone
 out = {"messages": []}
 nuke.message = lambda text: out["messages"].append(text)
 nuke.ask = lambda text: True
@@ -42,8 +43,8 @@ def press(name):
 def wait():
     end = time.time() + 600
     while time.time() < end:
-        state = m.job_state(n["job_dir"].value())
-        if state[0] != "running":
+        state = m.ma2_queue.job_state(n["job_dir"].value())
+        if state[0] not in ("waiting", "running"):
             return list(state)
         time.sleep(1)
     return ["timeout", ""]
@@ -88,7 +89,14 @@ nuke.frame(1004); press("add_frame")
 press("solve_btn");                       out["corrected"] = wait()
 out["job"] = json.load(open(n["job_dir"].value() + "/job.json"))
 
-press("solve_btn"); press("cancel_btn");  out["cancel"] = wait()
+n2 = nuke.toNode("Node2")
+n2["add_frame"].execute()
+press("solve_btn"); n2["solve_btn"].execute()
+second = n2["job_dir"].value()
+out["queued"] = m.ma2_queue.job_state(second)[0]
+n2["cancel_btn"].execute()
+press("cancel_btn");                      out["cancel"] = wait()
+out["second"] = [m.ma2_queue.job_state(second)[0], os.path.exists(second + "/worker_log.txt")]
 press("load_btn");                        out["after_cancel"] = n["status"].value()
 history = n["job_history"].value().split("|")
 press("clear_btn")
@@ -146,6 +154,7 @@ def make_inputs(work):
     nk += 'Read {\n inputs 0\n file "%s/masks.exr"\n raw true\n name Masks\n}\nset M [stack 0]\n' % work
     nk += 'Read {\n inputs 0\n file "%s/plate.%%04d.png"\n first 1001\n last 1006\n name Plate\n}\nset P [stack 0]\n' % work
     nk += 'push $M\npush $P\nMatAnyone2 {\n inputs 2\n name Node\n cache_dir "%s/cache"\n}\n' % work
+    nk += 'push $M\npush $P\nMatAnyone2 {\n inputs 2\n name Node2\n cache_dir "%s/cache2"\n}\n' % work
     with open(work + "/test.nk", "w") as f:
         f.write(nk)
 
@@ -180,7 +189,7 @@ def main():
     out = json.load(open(work + "/out.json"))
 
     if a.gui:
-        check("solve starts from the normal window", "solving" in out["started"], out["started"])
+        check("solve starts from the normal window", "queued" in out["started"], out["started"])
         check("the result loads by itself", out["auto"][0], str(out["auto"]) + str(out["messages"]))
     else:
         check("solve without a mask frame says what to do", "add mask frame" in out["no_frames"], out["no_frames"])
@@ -208,7 +217,10 @@ def main():
         check("a second mask frame goes into the job and solves",
               out["corrected"][0] == "done" and sorted(out["job"]["people"][0]["masks"]) == ["1001", "1004"],
               str(out["corrected"]))
-        check("cancel stops the solve", out["cancel"] == ["failed", "cancelled"], str(out["cancel"]))
+        check("cancel stops the solve", out["cancel"] == ["cancelled", "cancelled"], str(out["cancel"]))
+        check("a second node waits its turn", out["queued"] == "waiting", out["queued"])
+        check("cancelling a waiting solve means it never runs", out["second"] == ["cancelled", False],
+              str(out["second"]))
         check("status after cancel", out["after_cancel"] == "cancelled", out["after_cancel"])
         made, left_over, loaded, status = out["cleared"]
         check("clear cache deletes this node's job folders", made == 3 and left_over == 0 and not loaded,

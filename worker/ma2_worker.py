@@ -35,6 +35,8 @@ import numpy as np
 import torch
 import OpenEXR
 
+import ma2_queue
+
 DEFAULTS = {"max_size": 720, "warmup": 10, "erode": 10, "dilate": 10, "blend": 8,
             "colorspace": "srgb", "out_size": None, "ckpt": None, "device": "auto", "fp16": True,
             "skip_empty_masks": False, "cancel_file": None}
@@ -54,6 +56,7 @@ def log(msg):
 def parse_args(argv=None):
     p = argparse.ArgumentParser(description="MatAnyone2 worker for Nuke")
     p.add_argument("--job", help="job.json; replaces all the options below except --device")
+    p.add_argument("--lock", help="file held locked while running; used by the queue")
     p.add_argument("--frames", help="printf pattern of input frames, e.g. src.%%04d.png")
     p.add_argument("--mask", help="mask image for the reference frame (white = target)")
     p.add_argument("--first", type=int)
@@ -479,6 +482,8 @@ def run(job):
 
 def main():
     a = parse_args()
+    if a.lock and ma2_queue.try_lock(a.lock) is None:  # held until the process ends
+        raise JobError("another worker is already running this job")
     job = load_job(a)
     if job["device"] == "cpu":  # parts of matanyone2 pick a GPU by themselves, so hide it
         os.environ["CUDA_VISIBLE_DEVICES"] = "-1"

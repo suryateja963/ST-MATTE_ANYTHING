@@ -1,8 +1,9 @@
 """
 Button actions for the MatAnyone2 node (MatAnyone2.gizmo).
 
-Solve renders the plate and the masks into a job folder and starts the worker in
-a separate Python, so PyTorch never loads inside Nuke.
+Solve renders the plate and the masks into a job folder and adds it to the queue
+(worker/ma2_queue.py), which runs the worker in a separate Python, so PyTorch
+never loads inside Nuke.
 
 Nuke Non-commercial gives Python about 10 node lookups each time a button is
 pressed, so every button here fetches as few nodes as it can, and keeps hold of
@@ -22,6 +23,8 @@ import nuke
 PLUGIN_DIR = os.path.dirname(os.path.abspath(__file__))
 ROOT_DIR = os.path.dirname(PLUGIN_DIR)
 CONFIG_PATH = os.path.join(PLUGIN_DIR, "matanyone2_config.json")
+sys.path.append(os.path.join(ROOT_DIR, "worker"))
+import ma2_queue  # noqa: E402  (standard library only)
 
 
 # ----------------------------------------------------------------------------- config
@@ -36,6 +39,8 @@ def load_config():
             cfg.update({k: v for k, v in json.load(f).items() if v})
     if not cfg["cache_root"]:
         cfg["cache_root"] = os.path.join(os.path.expanduser("~"), "matanyone2_cache")
+    # one queue per machine, whatever cache folder a node uses
+    cfg["queue"] = os.environ.get("MA2_QUEUE") or os.path.join(cfg["cache_root"], "_queue")
     return cfg
 
 
@@ -55,28 +60,6 @@ NO_WINDOW = 0x08000000 if sys.platform.startswith("win") else 0
 
 def set_status(node, text):
     node["status"].setValue(text)
-
-
-# ----------------------------------------------------------------------------- job state
-def job_state(job_dir):
-    """('none' | 'running' | 'done' | 'failed', detail) from the job's log."""
-    log_path = os.path.join(job_dir, "worker_log.txt") if job_dir else ""
-    if not os.path.isfile(log_path):
-        return "none", "not solved"
-    with open(log_path, errors="replace") as f:
-        lines = f.read().splitlines()
-    progress = ""
-    for line in reversed(lines):
-        if line.startswith("DONE"):
-            return "done", line[5:]
-        if line.startswith("ERROR"):
-            return "failed", line[6:]
-        if line.startswith("PROGRESS") and not progress:
-            done, total = line.split()[1:3]
-            progress = "%d%%" % (100 * int(done) // max(1, int(total)))
-    if time.time() - os.path.getmtime(log_path) > 300:
-        return "failed", "the worker stopped without finishing - see worker_log.txt"
-    return "running", progress or "starting"
 
 
 # ----------------------------------------------------------------------------- buttons
@@ -124,8 +107,8 @@ def solve(node):
 
 
 def _solve(node):
-    if job_state(node["job_dir"].value())[0] == "running":
-        raise ValueError("this node is already solving")
+    if ma2_queue.job_state(node["job_dir"].value())[0] in ("waiting", "running"):
+        raise ValueError("this node is already queued or solving")
     src, masks = node.input(0), node.input(1)
     if src is None or masks is None:
         raise ValueError("connect the plate to 'src' and the Roto to 'masks'")
@@ -219,37 +202,41 @@ def _solve(node):
         for f in marks:
             nuke.execute(write_mask, f, f)
 
-    start_worker(node, cfg, job_dir)
+    submit(node, cfg, job_dir)
 
 
-def start_worker(node, cfg, job_dir):
-    cmd = [cfg["python"], "-u", cfg["worker"], "--job", job_dir + "/job.json"]
-    with open(job_dir + "/command.txt", "w") as f:
-        f.write(subprocess.list2cmdline(cmd))
-    # Output goes straight to a file, so the solve carries on if Nuke is closed.
-    log = open(job_dir + "/worker_log.txt", "w")
-    try:
-        process = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, env=clean_env(),
-                                   creationflags=NO_WINDOW)
-    finally:
-        log.close()
-    set_status(node, "solving... press 'load result' when it finishes")
+def submit(node, cfg, job_dir):
+    ma2_queue.add(cfg["queue"], job_dir + "/job.json")
+    start_queue(cfg)
+    set_status(node, "queued... press 'load result' when it finishes")
     if nuke.env["gui"]:
-        thread = threading.Thread(target=watch, args=(node.fullName(), job_dir, process))
+        thread = threading.Thread(target=watch, args=(node.fullName(), job_dir, cfg))
         thread.daemon = True
         thread.start()
 
 
-def watch(node_name, job_dir, process):
-    """Progress bar for the running solve; loads the result when it finishes."""
+def start_queue(cfg):
+    """Harmless if a queue is already running: the new process exits at once."""
+    ma2_queue.start(cfg["queue"], cfg["python"], cfg["worker"], env=clean_env())
+
+
+def watch(node_name, job_dir, cfg):
+    """Progress bar for a queued solve; loads the result when it finishes."""
     task = nuke.ProgressTask("MatAnyone2: %s" % node_name)
-    while process.poll() is None:
+    checked = time.time()
+    while True:
         if task.isCancelled():
-            open(job_dir + "/cancel", "w").close()
-        state, detail = job_state(job_dir)
+            ma2_queue.cancel(job_dir)
+        state, detail = ma2_queue.job_state(job_dir)
+        if state not in ("waiting", "running"):
+            break
         if state == "running" and detail.endswith("%"):
             task.setProgress(int(detail[:-1]))
-        task.setMessage(detail)
+        task.setMessage("waiting in the queue" if state == "waiting" else detail)
+        if time.time() - checked > 10:  # restart the queue if it has died
+            checked = time.time()
+            if not ma2_queue.queue_running(cfg["queue"]):
+                start_queue(cfg)
         time.sleep(0.5)
     del task
     nuke.executeInMainThread(finished, args=(node_name, job_dir))
@@ -264,22 +251,27 @@ def finished(node_name, job_dir):
 
 def cancel(node):
     job_dir = node["job_dir"].value()
-    if job_state(job_dir)[0] != "running":
+    if ma2_queue.job_state(job_dir)[0] not in ("waiting", "running"):
         set_status(node, "nothing is running")
         return
-    open(job_dir + "/cancel", "w").close()  # the worker stops at its next frame
+    ma2_queue.cancel(job_dir)
     set_status(node, "cancelling...")
 
 
 def load_result(node, quiet=False):
     job_dir = node["job_dir"].value()
-    state, detail = job_state(job_dir)
+    state, detail = ma2_queue.job_state(job_dir)
     if state == "done":
         node["matte_file"].setValue(job_dir + "/matte/matte.%04d.exr")
         node["loaded"].setValue(True)
         set_status(node, "solved: " + detail)
         return
-    text = {"none": "not solved", "running": "still solving: " + detail, "failed": detail}[state]
+    if state in ("waiting", "running"):
+        cfg = load_config()
+        if not ma2_queue.queue_running(cfg["queue"]):  # for example after a restart of the computer
+            start_queue(cfg)
+    text = {"none": "not solved", "waiting": "waiting in the queue", "running": "still solving: " + detail,
+            "failed": detail, "cancelled": "cancelled"}[state]
     set_status(node, text)
     if not quiet:
         nuke.message("MatAnyone2: %s" % text)
@@ -304,8 +296,8 @@ def clear_cache(node):
     history = [p for p in node["job_history"].value().split("|") if p]
     # job_history only ever holds folders that solve() made
     folders = [p for p in history if os.path.isdir(p)]
-    if any(job_state(p)[0] == "running" for p in folders):
-        nuke.message("MatAnyone2: a solve is still running. Cancel it first.")
+    if any(ma2_queue.job_state(p)[0] in ("waiting", "running") for p in folders):
+        nuke.message("MatAnyone2: a solve is still queued or running. Cancel it first.")
         return
     if not folders:
         nuke.message("MatAnyone2: this node has no job folders to delete.")

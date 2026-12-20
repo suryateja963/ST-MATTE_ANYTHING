@@ -6,7 +6,8 @@
 
 - **Works:** the worker (`worker/ma2_worker.py`): several people, correction masks, EXR output and LogC3 or linear input. Its job file format is described at the top of the script.
 - **Works:** the Nuke node (`nuke/MatAnyone2.gizmo`) solves from inside Nuke and loads the mattes into channels.
-- **Not built yet:** the job queue and the command line batch tool. Solve one node at a time.
+- **Works:** a job queue (`worker/ma2_queue.py`), so solves from several nodes run one at a time, even after Nuke is closed.
+- **Not built yet:** the command line batch tool.
 
 See [PLAN.md](PLAN.md) for what is being built.
 
@@ -49,6 +50,7 @@ Run the tests:
 ```powershell
 venv\Scripts\python.exe tests\smoke_test.py
 venv\Scripts\python.exe tests\worker_test.py
+venv\Scripts\python.exe tests\queue_test.py
 venv\Scripts\python.exe tests\node_test.py
 venv\Scripts\python.exe tests\button_test.py
 ```
