@@ -13,7 +13,8 @@ This is the single plan. It was written on 20 December 2026.
 | Language | Python. Third-party compiled plugins don't load in Non-commercial |
 | People | No fixed limit. One `masks` input, one layer per person |
 | Correction masks | Any frame, blended with an adjustable length (default 8 frames) |
-| Plates | Larger than HD are scaled down for solving |
+| Sizes | Nuke output is at most HD; the command line tool outputs full plate size |
+| Colour | The model is fed viewable sRGB frames; log and linear plates are converted first |
 | Process size | Default 900 on an 8 GB GPU. 1080 is far slower |
 | Batch | Queue inside Nuke and a command line tool, sharing one job format |
 | Cache | `C:/matanyone2_cache` |
@@ -24,6 +25,7 @@ This is the single plan. It was written on 20 December 2026.
 |---|---|
 | Worker: one person, one mask on any frame | Works on an RTX 5060 Laptop (8 GB) |
 | Installer, pinned versions, portable paths | Done |
+| Live-action test: 96 HD frames at 900 | 27.6 s, 2.7 GB of GPU memory, one rough mask |
 | Nuke node built by Python | **Fails in Non-commercial.** To be replaced in Step 2 |
 | Everything else below | Not started |
 
@@ -32,7 +34,8 @@ This is the single plan. It was written on 20 December 2026.
 - Python gets about 10 node lookups per script run in Non-commercial, then Nuke returns `None`. So the node ships as a `.gizmo` text file and each button stays under 10 lookups. Tested in terminal mode only.
 - Non-commercial refuses to render above 1920x1080, so final output from Nuke is at most HD. The command line tool has no such limit.
 - Solving two people takes about twice as long as one. Correction masks add more time.
-- The model expects sRGB images, not linear.
+- The model expects viewable sRGB images. Log footage (such as ARRI LogC3) and linear EXR need converting first.
+- The pinned OpenCV cannot read or write EXR, so EXR needs the `OpenEXR` package.
 - MatAnyone2 is under S-Lab License 1.0: non-commercial use only.
 
 ## Design
@@ -45,10 +48,55 @@ Nuke node --Solve--> job folder (job.json) --> queue --> worker (GPU)
 Command line tool --> same job folders and queue, no Nuke needed
 ```
 
-**Masks.** Draw each person's Roto into its own layer (for example `personA.a`, `personB.a`) and connect the result to `masks`. The node reads the layer list from that input, so any number of people works. With no named layers, the plain alpha is one person.
+### Masks
+- One layer per person, named `person_<name>`, with the mask in its `.a` channel. `<name>` is letters and digits only.
+- With no `person_` layers, the plain alpha is one person called `person`.
+- With `person_` layers present, the plain alpha is ignored.
+- A person with no mask pixels on any of their mask frames stops the solve with a message.
+- Masks are data: written and read raw, with no colour conversion.
 
-**Mattes.** The worker writes one EXR per frame with a `matte.<name>` channel per person plus a combined alpha. One Read node loads them however many people there are.
+### Mattes
+One EXR per frame, 16-bit half float, written with `OpenEXR` (pinned in `requirements.txt`). Channels: `matte.<name>` for each person, and `A` as the combined alpha (the maximum of all people). One Read node loads it raw.
 
+### Sizes
+| Stage | Size |
+|---|---|
+| Solve | Short side as chosen (default 900), never above the plate |
+| Output from Nuke | The plate, or scaled to fit 1920x1080 if larger |
+| Output from the command line | Full plate size |
+
+The worker does the upscale back to output size.
+
+### Colour
+- In Nuke, the plate is written through an sRGB Write. A "plate colour" menu covers plates that Nuke has not already converted: as read (default), ARRI LogC3, or linear.
+- The command line tool takes `--colorspace srgb|linear|logc3`.
+- Both use the same conversion code in the worker or an equivalent Nuke node, and Step 4 compares them.
+
+### Correction masks
+For each person, with masks on frames `a` and `b`:
+- Solve forward from `a` and backward from `b` across the frames between them.
+- Crossfade linearly, centred on the midpoint, over `blend` frames or `b - a`, whichever is smaller.
+- Before the first mask, use its backward solve. After the last, use its forward solve.
+
+### Queue
+- Only `ma2_queue.py` starts workers. Nuke and the command line tool only add jobs.
+- A lock file holding the process ID allows one queue process at a time.
+- Each job folder holds its status (waiting, running, done, failed, cancelled) and log. A job left "running" by a dead process is marked failed.
+- The worker keeps its `INFO`, `PROGRESS`, `DONE` and `ERROR` output lines.
+- Output is written under a temporary name and renamed when complete.
+- Resuming a half-finished job is left out of version 1.
+
+### Command line folders
+```
+shots/<shot>/frames/<shot>.1001.exr        (or .png, .jpg)
+shots/<shot>/masks/person_<name>.1001.png
+```
+The mask's file name gives the person and the frame. Mattes go to `shots/<shot>/matte/`.
+
+### Fallback if the normal window behaves differently
+The node only renders the plate and masks and reads the mattes, with no button code. Solving runs from the command line tool.
+
+### Job file
 ```json
 {
   "frames": "src/src.%04d.png",
@@ -76,6 +124,29 @@ Command line tool --> same job folders and queue, no Nuke needed
 | `worker/ma2_batch.py` | Command line tool | New |
 | `tests/` | Smoke and feature tests | New |
 
+## Behaviour that must survive the rewrite
+
+- A mask on any frame, solved both forward and backward.
+- The warmup, erode and dilate settings.
+- 16-bit precision or half float alpha, with the plate's frame numbers.
+- Nuke's Python environment variables kept out of the worker.
+- Progress reporting and cancel.
+- The old command line options.
+
+## Test thresholds
+
+Starting values, on the sample clip. Change them only with a written reason.
+
+| Check | Pass |
+|---|---|
+| Output | Every frame written, at the expected size |
+| Against the saved reference | Mean absolute difference per frame at most 0.005 |
+| Stability | Mean change between frames at most 0.02 |
+| Correction mask seam | At most twice the median frame-to-frame change |
+| Person channels | On its mask frame, each matte overlaps its mask by at least 90% (IoU) |
+
+Reference results come from the public sample clip only. Private footage never goes into the repository. A short CPU run at 480 covers machines with no GPU.
+
 ## Steps
 
 Each step ends with checks that must pass before the next starts.
@@ -83,17 +154,19 @@ Each step ends with checks that must pass before the next starts.
 ### 1. Test harness
 Turn the manual tests into `tests/smoke_test.py`, using the sample clip in `MatAnyone2/inputs`.
 
-- [ ] One command runs the worker and checks frame count, size and alpha coverage.
+- [ ] One command runs the worker and applies the output, reference and stability thresholds.
+- [ ] The same command has a CPU option.
 
 ### 2. Prove the node design in Nuke's normal window
 The riskiest part, so it comes first. Build a minimal `.gizmo` as plain text (saving from Non-commercial encrypts it) with one button, one inner Write and one inner Read.
 
 - [ ] Loads in a script with more than 20 nodes.
+- [ ] Counts the node lookups each button uses. Budget: 8 per button.
 - [ ] The button works repeatedly without hitting the lookup limit.
 - [ ] Lists the mask layers on its input.
 - [ ] Reads a multichannel EXR written outside Nuke.
 
-If any of these fails, stop and revise the design.
+If any of these fails, use the fallback design or revise the plan before going on.
 
 ### 3. Worker
 - [ ] Reads `job.json`; old command line options still work.
