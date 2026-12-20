@@ -1,0 +1,15 @@
+# Extra packages for the optional "onnx" backend. Install after install_windows.bat:
+#   venv\Scripts\pip install -r requirements-onnx.txt
+#
+# onnxruntime-gpu 1.23.2 is the newest build for CUDA 12, which the pinned PyTorch uses. Newer builds
+# (1.32 was tried) are made for CUDA 13 and cannot find their libraries next to PyTorch's.
+onnx==1.24.0
+onnx_ir==1.2.0
+onnxscript==0.7.2
+onnxruntime-gpu==1.23.2
+ml_dtypes==0.7.0
+protobuf==7.37.1
+flatbuffers==26.12.11
+coloredlogs==15.0.1
+humanfriendly==10.1
+pyreadline3==3.6.1

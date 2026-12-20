@@ -9,7 +9,7 @@
 - **Works:** a job queue (`worker/ma2_queue.py`), so solves from several nodes run one at a time, even after Nuke is closed.
 - **Works:** a command line tool that solves shot folders without Nuke, at full plate size.
 
-All eight steps of [PLAN.md](PLAN.md) are built and tested, on an RTX 5060 Laptop (8 GB) with Nuke 17.1 Non-commercial. Not yet checked: clicking the buttons by hand, heavily overlapping people, and a person who is hidden for a while. See PLAN.md for the test results.
+Steps 1 to 10 of [PLAN.md](PLAN.md) are built and tested, on an RTX 5060 Laptop (8 GB) with Nuke 17.1 Non-commercial. Not yet checked: clicking the buttons by hand, heavily overlapping people, and a person who is hidden for a while. See PLAN.md for the test results.
 
 ## Setup (Windows, NVIDIA GPU)
 
@@ -83,7 +83,20 @@ venv\Scripts\python.exe tests\queue_test.py
 venv\Scripts\python.exe tests\batch_test.py
 venv\Scripts\python.exe tests\node_test.py
 venv\Scripts\python.exe tests\button_test.py
+venv\Scripts\python.exe tests\onnx_test.py   # only after the ONNX setup below
 ```
+
+## ONNX backend (optional)
+
+PyTorch is the default and is the faster choice. The ONNX backend gives the same mattes (mean difference about 0.0001) but ran slower and used more GPU memory in the tests, so use it only to experiment. NVIDIA GPU only.
+
+```powershell
+venv\Scripts\pip.exe install -r requirements-onnx.txt
+venv\Scripts\python.exe worker\ma2_export_onnx.py
+venv\Scripts\python.exe worker\ma2_worker.py --job job.json --backend onnx
+```
+
+The export writes about 215 MB into `worker/onnx_models/` (not committed). The first GPU run takes about a minute to compile kernels. See Step 10 in PLAN.md for the numbers.
 
 ## License
 

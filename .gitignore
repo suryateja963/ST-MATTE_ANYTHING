@@ -8,3 +8,4 @@ graphify-out/
 *.pdf
 NUKE_PLUGIN_BUILD_GUIDE.md
 wheelhouse/
+worker/onnx_models/

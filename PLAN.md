@@ -35,7 +35,7 @@ This is the single plan. It was written on 20 December 2026.
 | Command line tool (Step 7) | Passes its tests |
 | Install and real shot test (Step 8) | Done, apart from the hand-click checks |
 | Offline wheelhouse (Step 9) | Done: tested on a fresh copy, offline and online |
-| ONNX backend (Step 10) | Not started. A test comes first, because the model may not export |
+| ONNX backend (Step 10) | Done, optional. Matches PyTorch, but not faster and uses more GPU memory |
 
 ## Limits that shape the design
 
@@ -276,7 +276,16 @@ Goals: curiosity about whether it is worth it. Nothing is promised.
 
 MatAnyone2 keeps a memory of earlier frames whose size changes as the shot goes on, so it may not export as one ONNX graph. The test comes first.
 
-- [ ] Test: export the parts of the model (image encoder, memory read, decoder) to ONNX, run them with `onnxruntime` on the sample clip, and compare with the PyTorch result using the same thresholds as the smoke test.
-- [ ] Decision: if the export fails or the result does not match, stop here and write down why. Nothing else changes.
-- [ ] If it works: `"backend": "torch" | "onnx"` in the job file, PyTorch stays the default, and the ONNX files are made by a script (never committed).
-- [ ] Report speed, GPU memory and install size for both backends.
+- [x] Test: the network exports as six blocks (image encoder, mask encoder, deep mask encoder, memory read, first-frame read, decoder) with `torch.export` then `torch.onnx.export(dynamo=True, opset_version=18)`. The old TorchScript exporter fails on adaptive pooling. Each block must be exported in its own process. The model's "area" resizing is rewritten as average pooling, which gives the same numbers here. The memory bookkeeping (key/value store, oldest-frame removal, running average) is rewritten in numpy in `worker/ma2_onnx_core.py`.
+- [x] Decision: it works and matches. Against PyTorch float32 on the sample clip the mean difference is under 0.0002 per frame (`tests/onnx_test.py`, 6 checks, sizes 480 and 720, with a second mask frame so the backward pass and the blend are covered). On a real 96-frame shot at 900 the mean difference between the two backends is 0.00005 on average and 0.00011 at worst.
+- [x] `"backend": "torch" | "onnx"` in the job file (`--backend` on the command line). PyTorch stays the default. The files are made by `worker/ma2_export_onnx.py` into `worker/onnx_models/` (about 215 MB, never committed). The extra packages are in `requirements-onnx.txt`.
+- [x] Report, on the RTX 5060 Laptop (8 GB):
+
+| | PyTorch (default, fp16) | ONNX (CUDA) |
+|---|---|---|
+| Sample clip, 480 p, per frame | 0.04 s | 0.079 s (same as PyTorch in fp32) |
+| Real shot, 96 frames at 900 | 136 s | 1160 s (with default CUDA settings), about 50 s for 12 frames with tuned settings |
+| GPU memory above idle at 900 | 4.1 GB | 7.1 GB (nearly the whole card) |
+| On CPU, 480 p, per frame | not measured | 2.1 s |
+
+Findings: ONNX is not faster and uses more GPU memory, so there is no reason to choose it for speed. It matches PyTorch closely, so it is a working option. The install saving is smaller than it looks: onnxruntime is 393 MB against 4.2 GB for torch, but the worker still imports torch and onnxruntime-gpu uses torch's CUDA libraries, so torch cannot be removed. onnxruntime-gpu 1.32 is built for CUDA 13 and does not work with torch's CUDA 12.8, so `requirements-onnx.txt` pins 1.23.2. The first GPU run spends about a minute compiling kernels. DirectML (non-NVIDIA GPUs) fails inside the model, so that is not supported. Not tried: fp16 ONNX models, TensorRT.

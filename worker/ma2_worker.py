@@ -19,6 +19,9 @@ job.json (paths are relative to the folder holding it):
      "people": [{"name": "anna", "masks": {"1001": "mask/anna.1001.png"}}],
      "out": "matte/matte.%04d.exr",
      "max_size": 900, "blend": 8, "colorspace": "srgb", "out_size": [1920, 1080]}
+
+Optional: "backend": "onnx" runs the network in ONNX Runtime instead of PyTorch (see requirements-onnx.txt and
+ma2_export_onnx.py); "onnx_dir" says where the models are. PyTorch is the default.
 """
 import argparse
 import collections
@@ -39,7 +42,7 @@ import ma2_queue
 
 DEFAULTS = {"max_size": 720, "warmup": 10, "erode": 10, "dilate": 10, "blend": 8,
             "colorspace": "srgb", "out_size": None, "ckpt": None, "device": "auto", "fp16": True,
-            "skip_empty_masks": False, "cancel_file": None}
+            "skip_empty_masks": False, "cancel_file": None, "backend": "torch", "onnx_dir": None}
 COLORSPACES = ("srgb", "linear", "logc3")
 CKPT_URL = "https://github.com/pq-yang/MatAnyone2/releases/download/v1.0.0/matanyone2.pth"
 
@@ -72,6 +75,7 @@ def parse_args(argv=None):
     p.add_argument("--colorspace", default="srgb", choices=COLORSPACES, help="colour space of the input frames")
     p.add_argument("--device", default=None, help="auto | cuda | cpu")
     p.add_argument("--no-fp16", action="store_true", help="disable autocast (more VRAM, slower)")
+    p.add_argument("--backend", choices=("torch", "onnx"), help="run the network with PyTorch (default) or ONNX Runtime")
     a = p.parse_args(argv)
     if not a.job:
         missing = [n for n in ("frames", "mask", "first", "last", "ref", "out") if getattr(a, n) is None]
@@ -101,6 +105,11 @@ def load_job(a):
                    people=[{"name": "person", "masks": {str(a.ref): a.mask}}])
     if a.device:
         job["device"] = a.device
+    if a.backend:
+        job["backend"] = a.backend
+    if job["backend"] not in ("torch", "onnx"):
+        raise JobError("backend must be torch or onnx")
+    job["onnx_dir"] = job["onnx_dir"] or os.path.join(os.path.dirname(os.path.abspath(__file__)), "onnx_models")
 
     def absolute(path):
         return path if os.path.isabs(path) else os.path.join(base, path)
@@ -312,6 +321,10 @@ def preflight(job):
     frames = job["last"] - job["first"] + 1
     people = len(job["people"])
     need = frames * 2 * (people * h * w + (people + 1) * out_h * out_w) + 200 * 2 ** 20
+    if job["backend"] == "onnx":
+        for name in ("enc_image", "enc_mask", "enc_mask_deep", "read", "read_first", "segment"):
+            if not os.path.isfile(os.path.join(job["onnx_dir"], name + ".onnx")):
+                raise JobError("the ONNX models are missing in %s: run worker/ma2_export_onnx.py" % job["onnx_dir"])
     out_dir = os.path.dirname(os.path.abspath(job["out"] % job["first"]))
     os.makedirs(out_dir, exist_ok=True)
     free = shutil.disk_usage(out_dir).free
@@ -353,9 +366,10 @@ def check_cancelled(job):
 
 
 def solve(job, masks, size, internal, out_size, out_dir, work_dir):
-    from matanyone2.inference.inference_core import InferenceCore
-    from matanyone2.utils.get_default_model import get_matanyone2_model
-    from matanyone2.utils.download_util import load_file_from_url
+    if job["backend"] == "torch":
+        from matanyone2.inference.inference_core import InferenceCore
+        from matanyone2.utils.get_default_model import get_matanyone2_model
+        from matanyone2.utils.download_util import load_file_from_url
 
     if job["device"] == "auto":
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -366,11 +380,21 @@ def solve(job, masks, size, internal, out_size, out_dir, work_dir):
         log(f"INFO gpu={torch.cuda.get_device_name(0)} "
             f"vram={torch.cuda.get_device_properties(0).total_memory / 2**30:.1f}GB")
 
-    ckpt = job["ckpt"]
-    if not ckpt or not os.path.isfile(ckpt):
-        ckpt = load_file_from_url(CKPT_URL, os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                                                         "pretrained_models"))
-    model = get_matanyone2_model(ckpt, device)
+    use_onnx = job["backend"] == "onnx"
+    if use_onnx:
+        import ma2_onnx_core
+        providers = [("CUDAExecutionProvider", {"cudnn_conv_algo_search": "HEURISTIC", "arena_extend_strategy": "kSameAsRequested"}), "CPUExecutionProvider"] if device.type == "cuda" else ["CPUExecutionProvider"]
+        core = ma2_onnx_core.OnnxCore(job["onnx_dir"], providers)
+        if device.type == "cuda" and "CUDAExecutionProvider" not in core.s["enc_image"].get_providers():
+            raise JobError("ONNX Runtime cannot use the GPU. Install requirements-onnx.txt (its onnxruntime-gpu "
+                           "is the CUDA 12 build that goes with this PyTorch), or use --backend torch")
+        log("INFO backend=onnx providers=%s" % ",".join(core.s["enc_image"].get_providers()))
+    else:
+        ckpt = job["ckpt"]
+        if not ckpt or not os.path.isfile(ckpt):
+            ckpt = load_file_from_url(CKPT_URL, os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                                             "pretrained_models"))
+        model = get_matanyone2_model(ckpt, device)
 
     (H, W), (h, w), (out_h, out_w) = size, internal, out_size
     people = job["people"]
@@ -401,23 +425,34 @@ def solve(job, masks, size, internal, out_size, out_dir, work_dir):
             sequence = pass_sequence(mark, step, weights)
             loader = Prefetcher(to_small, sequence)
             try:
-                proc = InferenceCore(model, cfg=model.cfg, device=device)
+                if not use_onnx:
+                    proc = InferenceCore(model, cfg=model.cfg, device=device)
                 mask = cv2.resize(masks[(person["name"], mark)].astype(np.float32), (w, h),
                                   interpolation=cv2.INTER_NEAREST)
-                mask_t = torch.from_numpy(mask).float().to(device)
+                mask_t = None if use_onnx else torch.from_numpy(mask).float().to(device)
                 with torch.inference_mode(), torch.amp.autocast(device_type=device.type, enabled=use_amp):
                     for i, f in enumerate(sequence):
-                        image = to_tensor(loader.next())
-                        if i == 0:
-                            # seed memory with the mask, then warm up on that frame (as the official script does)
-                            proc.step(image, mask_t, objects=[1])
-                            out = proc.step(image, first_frame_pred=True)
-                            for _ in range(job["warmup"]):
-                                out = proc.step(image, first_frame_pred=True)
+                        if use_onnx:
+                            image = loader.next()
+                            if i == 0:  # seeds the memory with the mask, then warms up on that frame
+                                out = core.start(image, mask, job["warmup"])
+                            else:
+                                out = core.step(image)
                         else:
-                            out = proc.step(image)
+                            image = to_tensor(loader.next())
+                            if i == 0:
+                                # seed memory with the mask, then warm up on that frame (as the official script does)
+                                proc.step(image, mask_t, objects=[1])
+                                out = proc.step(image, first_frame_pred=True)
+                                for _ in range(job["warmup"]):
+                                    out = proc.step(image, first_frame_pred=True)
+                            else:
+                                out = proc.step(image)
                         if f in weights:
-                            alpha = proc.output_prob_to_mask(out).float().clamp(0, 1).cpu().numpy()
+                            if use_onnx:
+                                alpha = np.clip(core.crop(out), 0, 1).astype(np.float32)
+                            else:
+                                alpha = proc.output_prob_to_mask(out).float().clamp(0, 1).cpu().numpy()
                             alpha = alpha * weights[f]
                             if weights[f] < 1 and os.path.isfile(part(index, f)):
                                 alpha = alpha + cv2.imread(part(index, f), cv2.IMREAD_UNCHANGED) / 65535.0
@@ -429,7 +464,8 @@ def solve(job, masks, size, internal, out_size, out_dir, work_dir):
                         check_cancelled(job)
                         done += 1
                         log(f"PROGRESS {done} {total} {person['name']} frame={f}")
-                del proc
+                if not use_onnx:
+                    del proc
             finally:
                 loader.close()
             if device.type == "cuda":
