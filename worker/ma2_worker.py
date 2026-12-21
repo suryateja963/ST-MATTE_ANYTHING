@@ -190,7 +190,11 @@ def highlight_rolloff(x):
 
 
 def linear_to_srgb(x):
-    x = np.clip(highlight_rolloff(np.clip(x, 0, None)), 0, 1)
+    x = np.clip(x, 0, None)
+    hi = x > 0.8      # the roll-off only touches highlights, so only those pixels pay for the exponential
+    if hi.any():
+        x[hi] = highlight_rolloff(x[hi])
+    x = np.clip(x, 0, 1)
     return np.where(x <= 0.0031308, x * 12.92, 1.055 * np.power(np.maximum(x, 1e-8), 1 / 2.4) - 0.055)
 
 
@@ -200,8 +204,31 @@ AWG3_TO_709 = np.array([[1.617523, -0.537287, -0.080237],
                         [-0.021102, -0.226954, 1.248056]], np.float32)
 
 
+_COLOUR_POOL = None
+
+
 def to_srgb(rgb, colorspace):
-    """Convert to the viewable sRGB image the model expects."""
+    """Convert to the viewable sRGB image the model expects.
+
+    The maths is per pixel, so the picture is cut into bands of rows that are converted on several threads
+    (numpy releases the GIL). The result is identical to converting the whole picture at once, and the
+    bands stay in the CPU cache, which is much faster than whole-picture temporaries on a 4K frame."""
+    global _COLOUR_POOL
+    if colorspace == "srgb" or rgb.shape[0] < 256:
+        return _to_srgb(rgb, colorspace)
+    if _COLOUR_POOL is None:
+        _COLOUR_POOL = concurrent.futures.ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 1))
+    rows = 64
+    out = np.empty(rgb.shape, np.float32)
+
+    def band(start):
+        out[start:start + rows] = _to_srgb(rgb[start:start + rows], colorspace)
+
+    list(_COLOUR_POOL.map(band, range(0, rgb.shape[0], rows)))
+    return out
+
+
+def _to_srgb(rgb, colorspace):
     if colorspace == "linear":
         return linear_to_srgb(rgb).astype(np.float32)
     if colorspace == "logc3":  # ARRI LogC3, EI 800
@@ -410,8 +437,8 @@ def ellipse(size):
 class Prefetcher:
     """Loads the next frames on a background thread while the GPU works on this one."""
 
-    def __init__(self, load, frames, depth=2):
-        self.pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    def __init__(self, load, frames, depth=3):
+        self.pool = concurrent.futures.ThreadPoolExecutor(max_workers=2)   # one frame decodes while the next is converted
         self.load, self.todo, self.depth = load, collections.deque(frames), depth
         self.pending = collections.deque()
         self.fill()

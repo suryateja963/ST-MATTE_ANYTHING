@@ -320,3 +320,7 @@ One private 4K plate (LogC3 EXR, one person), 16 frames per run, on the RTX 5060
 4. **Buttons**: `button_test --gui` 2 of 2 (the Solve button, then the result loads by itself). Clicking by hand is still not done.
 5. **Odd plates** (12 frames each from the sample clip, process size 480): 1999x1081 8-bit PNG, 641x359, 16-bit PNG, 16-bit TIFF, grey PNG, JPG, half-float linear EXR, first frame number 86400, mask on frame 6 instead of the first. 9 of 9 produced a matte at the plate's size with IoU 0.93 to 0.98 against the mask on the mask frame.
 6. **Watermark look**: a preview picture with the text at the bottom-right, readable and clear of the picture. Seen by eye on one picture.
+
+### 14. Phase P1: 4K speed, and a lost-job bug in the queue
+- [x] On a real 4K LogC3 plate, colour conversion on one CPU thread was 34 of 46 s. It now runs on bands of rows on several threads, with two loader threads: 21.5 s, and the matte is identical to before (largest pixel difference 0). Numbers in `BENCHMARKS.md`.
+- [x] Queue: two jobs added within one Windows clock tick got the same ticket file name, so one overwrote the other and that job never ran (it stayed "waiting"). Ticket names now always increase. `tests/queue_test.py` checks it with a clock that stands still; with the old code 3 jobs left 1 ticket. This is very likely the cause of the unexplained queue failures noted in step 6.

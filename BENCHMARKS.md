@@ -59,3 +59,16 @@ One private 4K LogC3 EXR plate, one person, 24 frames, process size 900 (numbers
 | resize to model size, pass files, blending | 0.8 | |
 
 So on a 4K plate **about three quarters of the run is colour conversion on a single CPU thread**, not the model. This is the first change in Phase P1.
+
+### After change P1.1 (colour conversion in bands on several threads, two loader threads)
+
+Same plate, same job, 24 frames:
+
+| | before | after |
+|---|---|---|
+| total | 45.8 s | **21.5 s** (2.1 times faster) |
+| colour conversion (sum over threads) | 34.1 s | 11.5 s |
+| GPU waiting for the next frame | 30.9 s | 1.0 s |
+| matte output | | **identical to the old pipeline, largest pixel difference 0.000000** over all 24 frames |
+
+The colour maths is the same function, run on bands of 64 rows on up to 8 threads (checked bit-identical on random LogC3 and linear data), and the highlight roll-off now computes its exponential only for pixels above 0.8 (also identical). The run is now limited by the GPU and a fixed start-up cost (model load and warm-up, about 10 s).
