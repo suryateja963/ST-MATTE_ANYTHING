@@ -16,6 +16,8 @@ Gizmo {
  blend 8
  addUserKnob {1 mask_frames l "mask frames" t "Frames where the masks are good. The first one seeds the solve; more of them correct it."}
  addUserKnob {22 add_frame l "add mask frame" T "import matanyone2_nuke; matanyone2_nuke.add_mask_frame(nuke.thisNode())" +STARTLINE}
+ addUserKnob {6 refine_edges l "refine edges" t "Sharpen the matte along edges using the plate. A small gain in tests; adds about half a second per frame at 4K." +STARTLINE}
+ addUserKnob {6 uncertainty l "uncertainty channels" t "Adds uncertainty.<name>: where the matte may be wrong (partly transparent, or claimed by two people)." -STARTLINE}
  addUserKnob {1 wm_text l "watermark text" t "Written into every EXR header. Tick the box below to draw it into the matte pixels as well."}
  addUserKnob {4 wm_corner l corner t "Corner for the mark." M {bottom-right bottom-left top-right top-left}}
  addUserKnob {6 wm_matte l "draw into matte pixels" t "Changes the alpha (white text in the corner). Off keeps the matte clean." -STARTLINE}

@@ -324,3 +324,9 @@ One private 4K plate (LogC3 EXR, one person), 16 frames per run, on the RTX 5060
 ### 14. Phase P1: 4K speed, and a lost-job bug in the queue
 - [x] On a real 4K LogC3 plate, colour conversion on one CPU thread was 34 of 46 s. It now runs on bands of rows on several threads, with two loader threads: 21.5 s, and the matte is identical to before (largest pixel difference 0). Numbers in `BENCHMARKS.md`.
 - [x] Queue: two jobs added within one Windows clock tick got the same ticket file name, so one overwrote the other and that job never ran (it stayed "waiting"). Ticket names now always increase. `tests/queue_test.py` checks it with a clock that stands still; with the old code 3 jobs left 1 ticket. This is very likely the cause of the unexplained queue failures noted in step 6.
+
+### 15. Uncertainty channels and edge refinement
+- [x] `uncertainty` (job file, `--uncertainty`, node checkbox): channel `uncertainty.<name>`, the larger of softness 4a(1-a) and overlap with another person's matte. Chosen by measurement; comparing extra solves cost 3 times the time for little gain and was dropped. It cannot see confident mistakes.
+- [x] `refine_edges` (job file, `--refine-edges`, node checkbox): colour guided filter on the enlarged matte near edges, using the full-size plate. Small gain on the synthetic cases at 1080p and 4K, except grain plus JPEG at 1080p (slightly worse). Off by default. A first version gave not-a-number pixels on some 4K frames (single-precision rounding), found by the benchmark and fixed.
+- [x] Tried and dropped: process size 1440 (no overall gain, 7.8 GB, about 10 times slower).
+- [ ] Recovering hair strands, sheer cloth and glass needs a better model or a second, full-resolution matting pass. Not solved.

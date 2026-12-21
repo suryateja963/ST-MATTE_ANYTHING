@@ -107,3 +107,8 @@ The export writes about 215 MB into `worker/onnx_models/` (not committed). The f
 The code in this repository is under [PolyForm Noncommercial 1.0.0](LICENSE.md).
 
 MatAnyone2 and its weights are not included. They are under [S-Lab License 1.0](https://github.com/pq-yang/MatAnyone2/blob/main/LICENSE), which allows non-commercial use only.
+
+## Optional finishing
+
+- `--refine-edges` (node: "refine edges"): sharpens the matte along edges using the full-size plate. A small gain in tests; can be slightly worse on very noisy plates.
+- `--uncertainty` (node: "uncertainty channels"): adds `uncertainty.<name>`, showing partly transparent pixels and pixels two people both claim. A dark area does not prove the matte is right.

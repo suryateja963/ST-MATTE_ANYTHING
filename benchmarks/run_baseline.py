@@ -92,6 +92,7 @@ def main():
     ap.add_argument("--frames", type=int, default=24)
     ap.add_argument("--max-size", type=int, default=900)
     ap.add_argument("--backend", default="torch")
+    ap.add_argument("--refine", action="store_true", help="turn on refine_edges")
     ap.add_argument("--tag", default=None)
     ap.add_argument("--work", default=os.path.join(os.environ.get("TEMP", "."), "ma2_bench"))
     ap.add_argument("--keep", action="store_true")
@@ -101,7 +102,7 @@ def main():
     results = []
     jobs = [(c, c) for c in a.cases] + ([("reenter", "reenter_fix")] if "reenter" in a.cases else [])
     for case, label in jobs:
-        r = run_case(case, H, W, a.frames, a.max_size, a.work, a.backend, label=label)
+        r = run_case(case, H, W, a.frames, a.max_size, a.work, a.backend, label=label, extra_job={"refine_edges": a.refine})
         results.append(r)
         if "error" in r:
             print("%-14s ERROR %s" % (label, r["error"]), flush=True); continue

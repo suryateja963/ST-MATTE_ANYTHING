@@ -86,6 +86,7 @@ def make_job(shot, a):
     job = {"frames": pattern, "first": first, "last": last, "out": "matte/matte.%04d.exr",
            "people": find_people(shot), "max_size": a.max_size, "warmup": a.warmup, "erode": a.erode,
            "dilate": a.dilate, "blend": a.blend, "colorspace": colorspace, "cancel_file": "cancel"}
+    job.update(refine_edges=a.refine_edges, uncertainty=a.uncertainty)
     if a.watermark:
         job["watermark"] = {"text": a.watermark, "corner": a.watermark_corner, "preview": a.watermark_preview,
                             "on_matte": a.watermark_on_matte}
@@ -132,6 +133,8 @@ def main():
     p.add_argument("--watermark-corner", default="bottom-right", choices=("bottom-right", "bottom-left", "top-right", "top-left"))
     p.add_argument("--watermark-preview", action="store_true", help="also write matte/preview/ pictures with the text drawn on them")
     p.add_argument("--watermark-on-matte", action="store_true", help="draw the text into the matte pixels too (changes the alpha)")
+    p.add_argument("--refine-edges", action="store_true", help="sharpen edges using the full-size plate")
+    p.add_argument("--uncertainty", action="store_true", help="add uncertainty.<name> channels (where the matte may be wrong)")
     p.add_argument("--blend", type=int, default=8, help="crossfade length between correction masks")
     a = p.parse_args()
 

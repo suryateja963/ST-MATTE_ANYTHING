@@ -28,6 +28,10 @@ Optional: "watermark": {"text": "MY STUDIO", "corner": "bottom-right", "size": 0
 watermark text, the header also carries the text; "preview": true also writes grey pictures of the matte with
 the text drawn on them to <out folder>/preview/; "on_matte": true draws the text into the matte pixels too
 (this changes the alpha, so it is off by default).
+
+Optional, both off by default: "refine_edges": true sharpens the enlarged matte along edges using the
+full-size plate; "uncertainty": true adds a channel uncertainty.<name> to the EXR showing where the matte is
+most likely wrong (partly transparent, or claimed by two people).
 """
 import argparse
 import collections
@@ -46,11 +50,13 @@ import torch
 import OpenEXR
 
 import ma2_queue
+import ma2_refine
 import ma2_watermark
 
 DEFAULTS = {"max_size": 720, "warmup": 10, "erode": 10, "dilate": 10, "blend": 8,
             "colorspace": "srgb", "out_size": None, "ckpt": None, "device": "auto", "fp16": True,
-            "skip_empty_masks": False, "cancel_file": None, "backend": "torch", "onnx_dir": None, "watermark": None, "profile": False}
+            "skip_empty_masks": False, "cancel_file": None, "backend": "torch", "onnx_dir": None, "watermark": None, "profile": False,
+            "refine_edges": False, "uncertainty": False}
 COLORSPACES = ("srgb", "linear", "logc3")
 CKPT_URL = "https://github.com/pq-yang/MatAnyone2/releases/download/v1.0.0/matanyone2.pth"
 CKPT_SHA256 = "5e9821e4087231427376b437c85bb6e072b41e582314f06fd524f75bc4af5914"  # a .pth file is a pickle: only load the known one
@@ -101,6 +107,8 @@ def parse_args(argv=None):
     p.add_argument("--device", default=None, help="auto | cuda | cpu")
     p.add_argument("--no-fp16", action="store_true", help="disable autocast (more VRAM, slower)")
     p.add_argument("--watermark", help="text to put in the EXR header (and the previews, if asked)")
+    p.add_argument("--refine-edges", action="store_true", help="sharpen edges using the full-size plate")
+    p.add_argument("--uncertainty", action="store_true", help="add uncertainty.<name> channels to the EXR")
     p.add_argument("--profile", action="store_true", help="print seconds spent in each stage (PROFILE lines)")
     p.add_argument("--backend", choices=("torch", "onnx"), help="run the network with PyTorch (default) or ONNX Runtime")
     a = p.parse_args(argv)
@@ -138,6 +146,10 @@ def load_job(a):
         job["watermark"] = a.watermark
     if a.profile:
         job["profile"] = True
+    if a.refine_edges:
+        job["refine_edges"] = True
+    if a.uncertainty:
+        job["uncertainty"] = True
     if job["backend"] not in ("torch", "onnx"):
         raise JobError("backend must be torch or onnx")
     try:
@@ -583,6 +595,15 @@ def solve(job, masks, size, internal, out_size, out_dir, work_dir):
     preview_dir = os.path.join(os.path.dirname(job["out"]), "preview") if wm and wm["preview"] else None
     if preview_dir:
         os.makedirs(preview_dir, exist_ok=True)
+    plates = None
+    if job["refine_edges"]:
+        def plate_at_output(frame):
+            rgb = read_frame(job["frames"] % frame, job["colorspace"])
+            if rgb.shape[:2] != (out_h, out_w):
+                rgb = cv2.resize(rgb, (out_w, out_h), interpolation=cv2.INTER_AREA)
+            return rgb
+
+        plates = Prefetcher(plate_at_output, range(job["first"], job["last"] + 1), depth=2)
     for f in range(job["first"], job["last"] + 1):
         check_cancelled(job)
         mattes = []
@@ -596,6 +617,11 @@ def solve(job, masks, size, internal, out_size, out_dir, work_dir):
                 with prof("blend: enlarge alpha"):
                     alpha = cv2.resize(alpha, (out_w, out_h), interpolation=cv2.INTER_LINEAR)
             mattes.append(alpha)
+        if plates is not None:
+            plate = plates.next()
+            with prof("refine edges"):
+                mattes = [ma2_refine.refine_edges(plate, m) for m in mattes]
+        doubt = ma2_refine.uncertainty(mattes) if job["uncertainty"] and as_exr else []
         if preview_dir:
             shown = ma2_watermark.preview_image(np.max(np.stack(mattes), axis=0), stamp)
             name = os.path.join(preview_dir, "preview." + os.path.basename(job["out"] % f).split(".", 1)[1].rsplit(".", 1)[0] + ".png")
@@ -606,12 +632,15 @@ def solve(job, masks, size, internal, out_size, out_dir, work_dir):
         if as_exr:
             channels = {"matte.%s" % p["name"]: m for p, m in zip(people, mattes)}
             channels["A"] = np.max(np.stack(mattes), axis=0)
+            channels.update({"uncertainty.%s" % p["name"]: u for p, u in zip(people, doubt)})
             with prof("EXR write"):
                 write_exr(job["out"] % f, channels, credit)
         else:
             write_png16(job["out"] % f, mattes[0])
         done += 1
         log(f"PROGRESS {done} {total} writing frame={f}")
+    if plates is not None:
+        plates.close()
 
     message = f"DONE frames={total_frames}"
     if device.type == "cuda":

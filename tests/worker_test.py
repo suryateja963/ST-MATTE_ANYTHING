@@ -266,13 +266,52 @@ def test_watermark(folder):
     check("watermark: a bad corner stops the job with a message", bad.returncode != 0 and "watermark" in bad.stdout, bad.stdout[-200:])
 
 
+def test_refine_and_uncertainty(folder):
+    import ma2_refine
+    a = np.zeros((200, 300), np.float32)
+    a[50:150, 50:150] = 1.0
+    b = np.zeros_like(a)
+    b[50:150, 120:220] = 1.0
+    plate = np.dstack([a * 0.8 + 0.1] * 3).astype(np.float32)
+    u = ma2_refine.uncertainty([a, b])
+    check("uncertainty: pixels claimed by two people are flagged, others are not",
+          u[0][100, 135] == 1 and u[1][100, 135] == 1 and u[0][100, 70] == 0 and u[0][10, 10] == 0)
+    # what the pipeline does on a 4K frame: the matte is made at 900 rows and enlarged
+    true = np.zeros((2160, 2160), np.float32)
+    cv2.circle(true, (1080, 1080), 600, 1.0, -1, cv2.LINE_AA)
+    soft = cv2.resize(cv2.resize(true, (900, 900), interpolation=cv2.INTER_AREA), (2160, 2160))
+    big = np.dstack([true * 0.8 + 0.1] * 3).astype(np.float32)
+    r = ma2_refine.refine_edges(big, soft)
+    far = ~ma2_refine.band_of(soft, 8)
+    check("refine edges: values are finite", bool(np.isfinite(r).all()))
+    check("refine edges: pixels away from the edge are untouched", np.array_equal(r[far], soft[far]))
+    check("refine edges: the edge moves towards the plate's edge", np.abs(r - true).mean() < np.abs(soft - true).mean(),
+          "%.6f -> %.6f" % (np.abs(soft - true).mean(), np.abs(r - true).mean()))
+
+    two_people(folder)
+    base = {"frames": "src/src.%04d.png", "first": 1001, "last": 1003,
+            "people": [{"name": "anna", "masks": {"1001": "anna.png"}}, {"name": "ben", "masks": {"1001": "ben.png"}}]}
+    plain = run(folder, dict(base, out="plain/matte.%04d.exr"))
+    both = run(folder, dict(base, out="both/matte.%04d.exr", refine_edges=True, uncertainty=True))
+    if plain.returncode or both.returncode:
+        return check("refine and uncertainty: solve", False, (plain.stdout + both.stdout)[-800:])
+    p = channels(folder + "/plain/matte.1002.exr")
+    q = channels(folder + "/both/matte.1002.exr")
+    check("refine and uncertainty: off by default, no extra channels", sorted(p) == ["A", "matte.anna", "matte.ben"], str(sorted(p)))
+    check("refine and uncertainty: one uncertainty channel per person",
+          sorted(q) == ["A", "matte.anna", "matte.ben", "uncertainty.anna", "uncertainty.ben"], str(sorted(q)))
+    check("refine and uncertainty: refined matte differs only slightly", 0 < np.abs(p["A"] - q["A"]).mean() < 0.01,
+          "%.5f" % np.abs(p["A"] - q["A"]).mean())
+
+
 def main():
     test_planning()
     test_colour()
     test_checksum()
     with tempfile.TemporaryDirectory() as root:
         for test in (test_two_people, test_correction_masks, test_exr_input, test_failures,
-                     test_skip_empty_masks, test_cancel, test_watermark):
+                     test_skip_empty_masks, test_cancel, test_watermark,
+                     test_refine_and_uncertainty):
             folder = os.path.join(root, test.__name__).replace("\\", "/")
             os.makedirs(folder)
             test(folder)

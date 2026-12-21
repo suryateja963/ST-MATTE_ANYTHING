@@ -72,3 +72,52 @@ Same plate, same job, 24 frames:
 | matte output | | **identical to the old pipeline, largest pixel difference 0.000000** over all 24 frames |
 
 The colour maths is the same function, run on bands of 64 rows on up to 8 threads (checked bit-identical on random LogC3 and linear data), and the highlight roll-off now computes its exponential only for pixels above 0.8 (also identical). The run is now limited by the GPU and a fixed start-up cost (model load and warm-up, about 10 s).
+
+## Phase P2.1: edge refinement (`refine_edges`)
+
+Full pipeline, off (baseline) against on, same shots, process size 900.
+
+### 4K (4096x2160), 24 frames
+
+| case | edge SAD | boundary F1 | temporal err | gradient err |
+|---|---|---|---|---|
+| hair | 90.2 -> 83.0 | 0.844 -> 0.876 | 90.4 -> 77.5 | 0.056 -> 0.049 |
+| motion_blur | 97.0 -> 94.5 | 0.565 -> 0.605 | 103.1 -> 99.3 | 0.022 -> 0.019 |
+| sheer | 338.3 -> 333.9 | 0.792 -> 0.828 | 83.0 -> 74.7 | 0.080 -> 0.072 |
+| dark_on_dark | 125.7 -> 122.4 | 0.624 -> 0.632 | 116.8 -> 108.9 | 0.106 -> 0.096 |
+
+### 1080p, 24 frames
+
+| case | edge SAD | boundary F1 | temporal err | gradient err |
+|---|---|---|---|---|
+| hair | 70.3 -> 65.4 | 0.872 -> 0.902 | 66.5 -> 57.2 | 0.028 -> 0.026 |
+| hair_light | 81.0 -> 75.9 | 0.804 -> 0.830 | 76.3 -> 67.9 | 0.041 -> 0.038 |
+| motion_blur | 90.7 -> 88.6 | 0.559 -> 0.573 | 97.4 -> 94.3 | 0.039 -> 0.035 |
+| sheer | 332.3 -> 329.4 | 0.792 -> 0.828 | 71.5 -> 65.5 | 0.085 -> 0.078 |
+| glass | 224.5 -> 221.2 | 0.809 -> 0.833 | 71.4 -> 64.8 | 0.068 -> 0.064 |
+| dark_on_dark | 96.7 -> 94.0 | 0.731 -> 0.743 | 88.6 -> 82.7 | 0.061 -> 0.056 |
+| grain_jpeg | 85.8 -> 87.4 | 0.806 -> 0.825 | 84.9 -> 87.1 | 0.056 -> 0.061 |
+
+It helps in every case but one: with **film grain and JPEG damage at 1080p it is slightly worse** (the filter follows the noise). **The gain is small.** It does not bring back hair strands the model never found, and it does nothing real for sheer cloth or glass. It costs about 0.3 s per person per 4K frame plus reading the plate again. It is off by default.
+
+### Tried and dropped: a larger process size
+
+On six 4K cases (8 frames), size 1440 against 900 changed the average edge SAD from 153.4 to 155.4 (no gain overall: better on hair, worse on motion blur), used **7.8 GB** of the 8 GB card and ran about **10 times slower**. Raw numbers: `benchmarks/results/refine_2160p.json`.
+
+## Phase P1.2: uncertainty map (`uncertainty`)
+
+A "wrong pixel" is one where the matte differs from the truth by more than 0.25. The score is the chance that a wrong pixel is ranked above a right one (AUC: 0.5 is useless, 1 is perfect). 1080p, 16 frames.
+
+| case | share of wrong pixels | softness 4a(1-a) | frame-to-frame jitter | mirrored + reverse solves (3 times the time) |
+|---|---|---|---|---|
+| hair | 0.010 | 0.79 | 0.75 | 0.82 |
+| sheer | 0.171 | 0.45 | 0.45 | 0.45 |
+| glass | 0.084 | 0.56 | 0.56 | 0.61 |
+| motion_blur | 0.042 | 0.87 | 0.79 | 0.91 |
+| overlap | 0.098 | 0.57 | 0.64 | 0.60 |
+| dark_on_dark | 0.028 | 0.82 | 0.79 | 0.84 |
+
+- Comparing extra solves (the roadmap idea) is **not worth it**: at best a little better than softness, which is free. The roadmap also said forward and backward passes already exist; they only overlap inside the short blend window between two correction masks.
+- For two people, "both mattes claim this pixel" is far better: on the crossing case softness scores 0.57, the conflict signal 0.87, the larger of the two **0.91**, finding 63% of the wrong pixels in the 10% it flags most.
+- The channel is therefore the larger of softness and conflict. It costs nothing.
+- **It cannot see confident mistakes.** On the sheer cape (AUC about 0.45) the model is sure the cape is background and is wrong. A dark map does not mean "correct".

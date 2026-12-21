@@ -182,6 +182,8 @@ def _solve(node):
         "out_size": [out_w, out_h],
         "skip_empty_masks": True, "cancel_file": "cancel",
     }
+    job["refine_edges"] = bool(node["refine_edges"].value())
+    job["uncertainty"] = bool(node["uncertainty"].value())
     mark = str(node["wm_text"].value()).strip()
     if mark:
         corners = ("bottom-right", "bottom-left", "top-right", "top-left")
