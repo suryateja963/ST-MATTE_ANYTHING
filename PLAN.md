@@ -296,3 +296,19 @@ Findings: ONNX is not faster and uses more GPU memory, so there is no reason to 
 - [x] The worker reads EXR plates whose colour channels are named `r/g/b`, `red/green/blue`, `rgba.red...`, or grouped such as `ViewLayer.Combined`.
 - A reported failure on shot names with digits (for example `SHOT-112.1001.exr`) could not be reproduced: the frame-name pattern parses it. Not changed.
 - [x] The model file is checked against a pinned SHA-256 before it is loaded (it is a Python pickle); a file passed with `--ckpt` is not checked. An empty `cache_root` already means `~/matanyone2_cache`; the shipped config keeps `C:/matanyone2_cache` by choice. Not done, on purpose: Linux/macOS installers (the queue uses Windows file locking), CI (free runners have no GPU), file permission bits (no effect on Windows).
+
+### 12. Minimum requirements, measured
+One private 4K plate (LogC3 EXR, one person), 16 frames per run, on the RTX 5060 Laptop (7.9 GB). A smaller card was imitated by capping PyTorch's GPU memory, which is an approximation: a real card also loses memory to the driver and display.
+
+| GPU memory cap | size 900 | size 720 | size 480 |
+|---|---|---|---|
+| 8 GB (no cap) | ok, peak 1.85 GB | ok, 1.24 GB | ok, 0.63 GB |
+| 6 GB | ok | ok | ok |
+| 4 GB | ok | ok | ok |
+| 3 GB | ok | ok | ok |
+| 2 GB | out of memory | ok | ok |
+
+- A full 96-frame solve of the same shot at 900 peaked at 2.7 GB, so a 4 GB card has room at 900, and a 3 GB card is marginal at 900 and fine at 720. This was measured at the card's real size only for the 96-frame run; the caps above used 16 frames.
+- System RAM: the worker peaked at 2.7 GB on the 4K plate at every size (reading the full-size plate dominates), so 8 GB of RAM should be enough for one person. Not measured: 1080p plates, several people, 8K plates.
+- CPU only (`--device cpu`), 6 frames including start-up: 17 s at size 480 (RAM 2.3 GB) and 31 s at 720 (RAM 3.3 GB). That is about 3 to 5 s per frame, usable for short shots. It is an earlier guess corrected: CPU is not "too slow to use".
+- Not testable here: AMD or Intel GPUs, Linux, macOS, other Nuke versions, other NVIDIA cards.
