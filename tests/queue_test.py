@@ -139,9 +139,27 @@ def test_unreadable(root):
           str(ma2_queue.job_state(job)))
 
 
+def test_same_instant(root):
+    """Jobs added within one clock tick must all get a ticket, in the order they were added."""
+    queue = root + "/queue"
+    jobs = [make_job(root, name) for name in ("first", "second", "third")]
+    real = time.time_ns
+    frozen = real()
+    ma2_queue.time.time_ns = lambda: frozen        # a clock that stands still
+    try:
+        for job in jobs:
+            ma2_queue.add(queue, job + "/job.json")
+    finally:
+        ma2_queue.time.time_ns = real
+    order = [os.path.basename(os.path.dirname(ma2_queue.load_json(t)["job"])) for t in ma2_queue.tickets_in(queue)]
+    check("jobs added at the same instant all stay queued, in order", order == ["first", "second", "third"], str(order))
+    for job in jobs:
+        ma2_queue.cancel(job)
+
+
 def main():
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-        for test in (test_three_jobs, test_cancel, test_dead_queue, test_unreadable):
+        for test in (test_same_instant, test_three_jobs, test_cancel, test_dead_queue, test_unreadable):
             folder = os.path.join(tmp, test.__name__).replace("\\", "/")
             os.makedirs(folder)
             seen = len(results)

@@ -151,6 +151,19 @@ def job_state(job_dir):
 
 
 # ----------------------------------------------------------------------------- jobs
+_last_stamp = 0
+
+
+def ticket_name():
+    """A file name that is new and sorts after the last one this process made.
+
+    The Windows clock can give two calls the same time, and two jobs with the same name would mean the
+    second overwrites the first, which would then never run."""
+    global _last_stamp
+    _last_stamp = max(time.time_ns(), _last_stamp + 1)
+    return "%020d_%d.json" % (_last_stamp, os.getpid())
+
+
 def add(queue_dir, job_path):
     """Put a job.json in the queue. It runs when a queue process gets to it."""
     job_path = os.path.abspath(job_path)
@@ -161,7 +174,7 @@ def add(queue_dir, job_path):
         if os.path.exists(os.path.join(job_dir, old)):
             os.remove(os.path.join(job_dir, old))
     set_status(job_dir, WAITING, added=time.time(), started=None, finished=None)
-    write_json(os.path.join(tickets, "%020d_%d.json" % (time.time_ns(), os.getpid())), {"job": job_path})
+    write_json(os.path.join(tickets, ticket_name()), {"job": job_path})
 
 
 def cancel(job_dir):
