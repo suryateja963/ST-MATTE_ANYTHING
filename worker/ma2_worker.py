@@ -31,6 +31,7 @@ the text drawn on them to <out folder>/preview/; "on_matte": true draws the text
 """
 import argparse
 import collections
+import contextlib
 import concurrent.futures
 import json
 import os
@@ -49,10 +50,26 @@ import ma2_watermark
 
 DEFAULTS = {"max_size": 720, "warmup": 10, "erode": 10, "dilate": 10, "blend": 8,
             "colorspace": "srgb", "out_size": None, "ckpt": None, "device": "auto", "fp16": True,
-            "skip_empty_masks": False, "cancel_file": None, "backend": "torch", "onnx_dir": None, "watermark": None}
+            "skip_empty_masks": False, "cancel_file": None, "backend": "torch", "onnx_dir": None, "watermark": None, "profile": False}
 COLORSPACES = ("srgb", "linear", "logc3")
 CKPT_URL = "https://github.com/pq-yang/MatAnyone2/releases/download/v1.0.0/matanyone2.pth"
 CKPT_SHA256 = "5e9821e4087231427376b437c85bb6e072b41e582314f06fd524f75bc4af5914"  # a .pth file is a pickle: only load the known one
+
+
+PROFILE = None   # a dict while --profile is on: seconds spent per stage
+
+
+@contextlib.contextmanager
+def prof(name):
+    """Add the time spent inside the block to PROFILE[name] (does nothing when profiling is off)."""
+    if PROFILE is None:
+        yield
+        return
+    t = time.perf_counter()
+    try:
+        yield
+    finally:
+        PROFILE[name] = PROFILE.get(name, 0.0) + time.perf_counter() - t
 
 
 class JobError(Exception):
@@ -84,6 +101,7 @@ def parse_args(argv=None):
     p.add_argument("--device", default=None, help="auto | cuda | cpu")
     p.add_argument("--no-fp16", action="store_true", help="disable autocast (more VRAM, slower)")
     p.add_argument("--watermark", help="text to put in the EXR header (and the previews, if asked)")
+    p.add_argument("--profile", action="store_true", help="print seconds spent in each stage (PROFILE lines)")
     p.add_argument("--backend", choices=("torch", "onnx"), help="run the network with PyTorch (default) or ONNX Runtime")
     a = p.parse_args(argv)
     if not a.job:
@@ -118,6 +136,8 @@ def load_job(a):
         job["backend"] = a.backend
     if a.watermark:
         job["watermark"] = a.watermark
+    if a.profile:
+        job["profile"] = True
     if job["backend"] not in ("torch", "onnx"):
         raise JobError("backend must be torch or onnx")
     try:
@@ -207,6 +227,13 @@ def read_frame(path, colorspace="srgb"):
     """Read an image and return float32 sRGB in 0..1."""
     if not os.path.isfile(path):
         raise JobError("missing frame: %s" % path)
+    with prof("read: decode"):
+        img = _decode_frame(path)
+    with prof("read: colour"):
+        return np.ascontiguousarray(to_srgb(img, colorspace))
+
+
+def _decode_frame(path):
     if path.lower().endswith(".exr"):
         with OpenEXR.File(path) as f:
             channels = f.channels()
@@ -239,7 +266,7 @@ def read_frame(path, colorspace="srgb"):
             img = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
         scale = 65535.0 if img.dtype == np.uint16 else (1.0 if img.dtype == np.float32 else 255.0)
         img = img[..., 2::-1].astype(np.float32) / scale  # BGR -> RGB
-    return np.ascontiguousarray(to_srgb(img, colorspace))
+    return img
 
 
 def read_mask(path):
@@ -453,7 +480,8 @@ def solve(job, masks, size, internal, out_size, out_dir, work_dir):
         if rgb.shape[:2] != (H, W):
             raise JobError("frame %d is %dx%d, the first frame is %dx%d" % (frame, rgb.shape[1], rgb.shape[0], W, H))
         if (h, w) != (H, W):
-            rgb = cv2.resize(rgb, (w, h), interpolation=cv2.INTER_AREA)
+            with prof("read: resize"):
+                rgb = cv2.resize(rgb, (w, h), interpolation=cv2.INTER_AREA)
         return rgb
 
     def to_tensor(rgb):
@@ -482,7 +510,10 @@ def solve(job, masks, size, internal, out_size, out_dir, work_dir):
                             else:
                                 out = core.step(image)
                         else:
-                            image = to_tensor(loader.next())
+                            with prof("main waits for the next frame"):
+                                image = loader.next()
+                            with prof("to GPU"):
+                                image = to_tensor(image)
                             if i == 0:
                                 # seed memory with the mask, then warm up on that frame (as the official script does)
                                 proc.step(image, mask_t, objects=[1])
@@ -490,20 +521,24 @@ def solve(job, masks, size, internal, out_size, out_dir, work_dir):
                                 for _ in range(job["warmup"]):
                                     out = proc.step(image, first_frame_pred=True)
                             else:
-                                out = proc.step(image)
+                                with prof("network"):
+                                    out = proc.step(image)
                         if f in weights:
                             if use_onnx:
                                 alpha = np.clip(core.crop(out), 0, 1).astype(np.float32)
                             else:
-                                alpha = proc.output_prob_to_mask(out).float().clamp(0, 1).cpu().numpy()
+                                with prof("network: result to CPU"):
+                                    alpha = proc.output_prob_to_mask(out).float().clamp(0, 1).cpu().numpy()
                             alpha = alpha * weights[f]
                             if weights[f] < 1 and os.path.isfile(part(index, f)):
                                 alpha = alpha + cv2.imread(part(index, f), cv2.IMREAD_UNCHANGED) / 65535.0
-                            write_png16(part(index, f), alpha)
+                            with prof("pass file write"):
+                                write_png16(part(index, f), alpha)
                         if device.type == "cuda":
                             # Without this PyTorch's cache grows until the card is full, Windows spills
                             # into system memory and each frame takes over ten times as long.
-                            torch.cuda.empty_cache()
+                            with prof("empty_cache"):
+                                torch.cuda.empty_cache()
                         check_cancelled(job)
                         done += 1
                         log(f"PROGRESS {done} {total} {person['name']} frame={f}")
@@ -525,12 +560,14 @@ def solve(job, masks, size, internal, out_size, out_dir, work_dir):
         check_cancelled(job)
         mattes = []
         for index in range(len(people)):
-            alpha = cv2.imread(part(index, f), cv2.IMREAD_UNCHANGED)
+            with prof("blend: read pass files"):
+                alpha = cv2.imread(part(index, f), cv2.IMREAD_UNCHANGED)
             if alpha is None:
                 raise JobError("lost an intermediate file for frame %d" % f)
             alpha = alpha.astype(np.float32) / 65535.0
             if (h, w) != (out_h, out_w):
-                alpha = cv2.resize(alpha, (out_w, out_h), interpolation=cv2.INTER_LINEAR)
+                with prof("blend: enlarge alpha"):
+                    alpha = cv2.resize(alpha, (out_w, out_h), interpolation=cv2.INTER_LINEAR)
             mattes.append(alpha)
         if preview_dir:
             shown = ma2_watermark.preview_image(np.max(np.stack(mattes), axis=0), stamp)
@@ -542,7 +579,8 @@ def solve(job, masks, size, internal, out_size, out_dir, work_dir):
         if as_exr:
             channels = {"matte.%s" % p["name"]: m for p, m in zip(people, mattes)}
             channels["A"] = np.max(np.stack(mattes), axis=0)
-            write_exr(job["out"] % f, channels, credit)
+            with prof("EXR write"):
+                write_exr(job["out"] % f, channels, credit)
         else:
             write_png16(job["out"] % f, mattes[0])
         done += 1
@@ -555,6 +593,8 @@ def solve(job, masks, size, internal, out_size, out_dir, work_dir):
 
 
 def run(job):
+    global PROFILE
+    PROFILE = {} if job["profile"] else None
     masks, size, internal, out_size, out_dir = preflight(job)
 
     # A marker that stays behind if this run is cancelled or crashes, so that
@@ -573,6 +613,9 @@ def run(job):
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)
     os.remove(marker)
+    if PROFILE is not None:
+        for key, seconds in sorted(PROFILE.items()):
+            log("PROFILE %s=%.2f" % (key, seconds))
     log("%s seconds=%.1f" % (message, time.time() - started))
 
 
