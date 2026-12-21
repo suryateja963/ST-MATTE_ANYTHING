@@ -104,6 +104,26 @@ It helps in every case but one: with **film grain and JPEG damage at 1080p it is
 
 On six 4K cases (8 frames), size 1440 against 900 changed the average edge SAD from 153.4 to 155.4 (no gain overall: better on hair, worse on motion blur), used **7.8 GB** of the 8 GB card and ran about **10 times slower**. Raw numbers: `benchmarks/results/refine_2160p.json`.
 
+### Tried, not added: a second full-resolution pass on edge tiles
+
+The first matte (size 900) is made as usual. Square tiles along its soft edge are then matted again at native resolution, and blended back into the edge band only. Four 4K cases (hair, hair_light, sheer, dark_on_dark), 12 frames, averages:
+
+| method | edge SAD | gradient error | boundary F1 | temporal error |
+|---|---|---|---|---|
+| first pass | 163.4 | 0.083 | 0.749 | 103.6 |
+| + guided filter (`refine_edges`) | 158.0 | 0.074 | 0.775 | 94.4 |
+| + 768 tiles + guided filter | 152.8 | 0.066 | 0.787 | 88.9 |
+| + 1280 tiles + guided filter | 152.5 | 0.064 | 0.786 | 87.1 |
+
+Edge SAD per case, guided filter alone against 1280 tiles + guided filter: hair 83.5 -> 78.0, hair_light 90.0 -> 84.7, dark_on_dark 124.4 -> 117.1, sheer 334.1 -> 330.3.
+
+- It is better than the guided filter on all four, but **only by 1 to 7 percent on edge SAD**. It does **not** fix sheer cloth, and most lost hair strands stay lost.
+- **Cost:** about 4.5 s per 4K frame per person with 1280 tiles (4 tiles), about 8 s with 768 tiles, against 0.3 s for the guided filter. These times include a separate worker start and model load per tile, so an in-process version would be faster; that was not measured.
+- Not added to the plugin. Synthetic shots only; real hair may behave differently.
+- Script: `benchmarks/exp_tiles.py`; numbers: `benchmarks/results/tiles_2160p.json`.
+
+![hair at 4K: plate, truth, first pass, guided filter, tiles + guided filter](docs/benchmark/tiles_4k_crop.png)
+
 ## Phase P1.2: uncertainty map (`uncertainty`)
 
 A "wrong pixel" is one where the matte differs from the truth by more than 0.25. The score is the chance that a wrong pixel is ranked above a right one (AUC: 0.5 is useless, 1 is perfect). 1080p, 16 frames.

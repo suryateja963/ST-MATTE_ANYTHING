@@ -329,4 +329,5 @@ One private 4K plate (LogC3 EXR, one person), 16 frames per run, on the RTX 5060
 - [x] `uncertainty` (job file, `--uncertainty`, node checkbox): channel `uncertainty.<name>`, the larger of softness 4a(1-a) and overlap with another person's matte. Chosen by measurement; comparing extra solves cost 3 times the time for little gain and was dropped. It cannot see confident mistakes.
 - [x] `refine_edges` (job file, `--refine-edges`, node checkbox): colour guided filter on the enlarged matte near edges, using the full-size plate. Small gain on the synthetic cases at 1080p and 4K, except grain plus JPEG at 1080p (slightly worse). Off by default. A first version gave not-a-number pixels on some 4K frames (single-precision rounding), found by the benchmark and fixed.
 - [x] Tried and dropped: process size 1440 (no overall gain, 7.8 GB, about 10 times slower).
-- [ ] Recovering hair strands, sheer cloth and glass needs a better model or a second, full-resolution matting pass. Not solved.
+- [x] Tried, not added: a second full-resolution pass on edge tiles. 1 to 7 percent better edge SAD than the guided filter alone, about 4.5 s per 4K frame per person, sheer cloth unchanged.
+- [ ] Recovering hair strands, sheer cloth and glass. The second pass did not do it; what is left to try is a different or fine-tuned model. Not solved.
