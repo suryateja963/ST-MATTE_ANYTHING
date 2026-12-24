@@ -17,8 +17,11 @@ if "%OFFLINE%"=="1" if not exist "%WHEELS%\MatAnyone2.zip" (
 )
 
 echo [1/5] Creating venv...
+REM Run again to update or repair: a venv that works is kept (uv refuses to make one over it)
+if exist venv\Scripts\python.exe venv\Scripts\python.exe -c "" 2>nul && goto :venv_ready
 REM Falls back to uv when python.org 3.11 is not registered with the py launcher
 py -3.11 -m venv venv 2>nul || uv venv --seed --managed-python --python 3.11 venv || goto :fail
+:venv_ready
 call venv\Scripts\activate.bat
 if "%OFFLINE%"=="0" python -m pip install --upgrade pip
 
