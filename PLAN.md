@@ -331,3 +331,8 @@ One private 4K plate (LogC3 EXR, one person), 16 frames per run, on the RTX 5060
 - [x] Tried and dropped: process size 1440 (no overall gain, 7.8 GB, about 10 times slower).
 - [x] Tried, not added: a second full-resolution pass on edge tiles. 1 to 7 percent better edge SAD than the guided filter alone, about 4.5 s per 4K frame per person, sheer cloth unchanged.
 - [ ] Recovering hair strands, sheer cloth and glass. The second pass did not do it; what is left to try is a different or fine-tuned model. Not solved.
+
+### 16. Mask preparation, and a full test run
+- [x] `keep_outline` (job file, `--keep-outline`, node checkbox "keep mask outline"): fills only enclosed pinholes instead of dilating and eroding the whole mask. About 3% less edge error on accurate masks, slightly worse with heavy motion blur, off by default. Keeping soft mask values was tried and dropped. Numbers in `BENCHMARKS.md`.
+- [x] All test programs run: smoke, worker 44 of 44, batch 5 of 5, queue 15 of 15, ONNX 6 of 6, node 24 of 24, button 19 of 19. The button test now also solves from Nuke with "refine edges", "uncertainty channels" and "keep mask outline" ticked (by script, not by hand).
+- [x] `tests/worker_test.py --part 1/2` and `--part 2/2` can run side by side.

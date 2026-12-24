@@ -29,6 +29,8 @@ watermark text, the header also carries the text; "preview": true also writes gr
 the text drawn on them to <out folder>/preview/; "on_matte": true draws the text into the matte pixels too
 (this changes the alpha, so it is off by default).
 
+Optional: "keep_outline": true fills only enclosed pinholes in the masks and leaves their outline as drawn
+(normally "dilate" then "erode" also bridges gaps along the outline); an erode larger than dilate still shrinks.
 Optional, both off by default: "refine_edges": true sharpens the enlarged matte along edges using the
 full-size plate; "uncertainty": true adds a channel uncertainty.<name> to the EXR showing where the matte is
 most likely wrong (partly transparent, or claimed by two people).
@@ -56,7 +58,7 @@ import ma2_watermark
 DEFAULTS = {"max_size": 720, "warmup": 10, "erode": 10, "dilate": 10, "blend": 8,
             "colorspace": "srgb", "out_size": None, "ckpt": None, "device": "auto", "fp16": True,
             "skip_empty_masks": False, "cancel_file": None, "backend": "torch", "onnx_dir": None, "watermark": None, "profile": False,
-            "refine_edges": False, "uncertainty": False}
+            "refine_edges": False, "uncertainty": False, "keep_outline": False}
 COLORSPACES = ("srgb", "linear", "logc3")
 CKPT_URL = "https://github.com/pq-yang/MatAnyone2/releases/download/v1.0.0/matanyone2.pth"
 CKPT_SHA256 = "5e9821e4087231427376b437c85bb6e072b41e582314f06fd524f75bc4af5914"  # a .pth file is a pickle: only load the known one
@@ -108,6 +110,7 @@ def parse_args(argv=None):
     p.add_argument("--no-fp16", action="store_true", help="disable autocast (more VRAM, slower)")
     p.add_argument("--watermark", help="text to put in the EXR header (and the previews, if asked)")
     p.add_argument("--refine-edges", action="store_true", help="sharpen edges using the full-size plate")
+    p.add_argument("--keep-outline", action="store_true", help="fill only pinholes in the masks; keep their outline as drawn")
     p.add_argument("--uncertainty", action="store_true", help="add uncertainty.<name> channels to the EXR")
     p.add_argument("--profile", action="store_true", help="print seconds spent in each stage (PROFILE lines)")
     p.add_argument("--backend", choices=("torch", "onnx"), help="run the network with PyTorch (default) or ONNX Runtime")
@@ -148,6 +151,8 @@ def load_job(a):
         job["profile"] = True
     if a.refine_edges:
         job["refine_edges"] = True
+    if a.keep_outline:
+        job["keep_outline"] = True
     if a.uncertainty:
         job["uncertainty"] = True
     if job["backend"] not in ("torch", "onnx"):
@@ -320,6 +325,32 @@ def read_mask(path):
     return (m.astype(np.float32) / scale > 0.5).astype(np.uint8) * 255
 
 
+def prepare_mask(m, dilate, erode, keep_outline=False):
+    """Clean a 0 / 255 mask before it seeds the model.
+
+    Normally: dilate, then erode. That closes pinholes, but also bridges real gaps along the outline (between strands
+    of hair, under an arm). keep_outline fills only holes that are fully enclosed and that the same dilate would close.
+    """
+    if keep_outline and dilate > 0:
+        m = fill_pinholes(m, dilate)
+        dilate, erode = 0, max(0, erode - dilate)
+    if dilate > 0:
+        m = cv2.dilate((m != 0).astype(np.uint8) * 255, ellipse(dilate))
+    if erode > 0:
+        m = cv2.erode((m == 255).astype(np.uint8) * 255, ellipse(erode))
+    return m
+
+
+def fill_pinholes(m, size):
+    closed = cv2.erode(cv2.dilate(m, ellipse(size)), ellipse(size))
+    count, label = cv2.connectedComponents((m == 0).astype(np.uint8), connectivity=4)
+    keep = np.zeros(count, bool)                      # label 0 is the mask itself
+    keep[label[closed == 0]] = True                   # part of it survives the closing: a real gap, not a pinhole
+    for edge in (label[0], label[-1], label[:, 0], label[:, -1]):
+        keep[edge] = True
+    return np.where(keep[label] & (m == 0), 0, 255).astype(np.uint8)
+
+
 def internal_size(h, w, max_size):
     if max_size <= 0 or min(h, w) <= max_size:
         return h, w
@@ -409,10 +440,7 @@ def preflight(job):
             m = read_mask(path)
             if m.shape[:2] != (H, W):
                 m = cv2.resize(m, (W, H), interpolation=cv2.INTER_NEAREST)
-            if job["dilate"] > 0:
-                m = cv2.dilate((m != 0).astype(np.uint8) * 255, ellipse(job["dilate"]))
-            if job["erode"] > 0:
-                m = cv2.erode((m == 255).astype(np.uint8) * 255, ellipse(job["erode"]))
+            m = prepare_mask(m, job["dilate"], job["erode"], job["keep_outline"])
             if not m.any():
                 if job["skip_empty_masks"]:  # no correction for this person on this frame
                     continue

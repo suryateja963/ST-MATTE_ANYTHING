@@ -86,7 +86,12 @@ writer["file"].setValue(work + "/render.%04d.exr")
 nuke.execute(writer, 1006, 1006)
 
 nuke.frame(1004); press("add_frame")
+for box in ("refine_edges", "uncertainty", "keep_outline"):
+    n[box].setValue(True)
 press("solve_btn");                       out["corrected"] = wait()
+press("load_btn")
+writer["file"].setValue(work + "/options.%04d.exr")
+nuke.execute(writer, 1006, 1006)
 out["job"] = json.load(open(n["job_dir"].value() + "/job.json"))
 
 n2 = nuke.toNode("Node2")
@@ -217,6 +222,16 @@ def main():
         check("a second mask frame goes into the job and solves",
               out["corrected"][0] == "done" and sorted(out["job"]["people"][0]["masks"]) == ["1001", "1004"],
               str(out["corrected"]))
+        check("the three quality boxes reach the job",
+              all(out["job"].get(k) is True for k in ("refine_edges", "uncertainty", "keep_outline")))
+        try:
+            with OpenEXR.File(work + "/options.1006.exr", separate_channels=True) as f:
+                c = {k: np.array(v.pixels, np.float32) for k, v in f.channels().items()}
+            size = c["matte.anna"][:, :W // 2].mean()
+            check("with the boxes ticked: mattes and uncertainty come out of the node",
+                  size > 0.1 and "uncertainty.anna" in c and c["uncertainty.anna"].max() > 0.5 and "uncertainty.ben" in c, "anna %.3f" % size)
+        except (OSError, KeyError, RuntimeError) as e:
+            check("with the boxes ticked: mattes and uncertainty come out of the node", False, str(e))
         check("cancel stops the solve", out["cancel"] == ["cancelled", "cancelled"], str(out["cancel"]))
         check("a second node waits its turn", out["queued"] == "waiting", out["queued"])
         check("cancelling a waiting solve means it never runs", out["second"] == ["cancelled", False],

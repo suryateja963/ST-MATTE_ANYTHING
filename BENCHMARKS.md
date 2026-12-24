@@ -141,3 +141,23 @@ A "wrong pixel" is one where the matte differs from the truth by more than 0.25.
 - For two people, "both mattes claim this pixel" is far better: on the crossing case softness scores 0.57, the conflict signal 0.87, the larger of the two **0.91**, finding 63% of the wrong pixels in the 10% it flags most.
 - The channel is therefore the larger of softness and conflict. It costs nothing.
 - **It cannot see confident mistakes.** On the sheer cape (AUC about 0.45) the model is sure the cape is background and is wrong. A dark map does not mean "correct".
+
+## Phase P2.3: preparing the artist's mask (`keep_outline`)
+
+The worker always dilates the mask by 10 pixels and erodes it by 10, as the official script does. That closes pinholes but also bridges real gaps along the outline. Alternatives were tried at 1080p, 6 frames, five cases (hair, hair_light, motion_blur, dark_on_dark, sheer), on masks an artist might deliver: exact, drawn too wide, drawn too narrow, soft-edged, and exact with pinholes.
+
+Average change against the current setting (negative is better), two random seeds:
+
+| mask | method | edge SAD | gradient error | temporal error | better in | worst case (edge SAD) |
+|---|---|---|---|---|---|---|
+| exact | no clean-up | -3.3% | -3.7% | -1.9% | 8 of 10 | +2.6% |
+| exact | **fill pinholes only** | -2.8% | -2.8% | -1.6% | 8 of 10 | +2.7% |
+| too wide | no clean-up | -0.5% | -1.6% | -0.6% | 8 of 10 | +0.6% |
+| too wide | **fill pinholes only** | -0.5% | -1.6% | -0.6% | 8 of 10 | +0.6% |
+| with pinholes | no clean-up | -5.1% | **+12.1%** | +2.4% | 8 of 10 | +9.0% |
+| with pinholes | **fill pinholes only** | -2.8% | -3.6% | -1.7% | 8 of 10 | +2.4% |
+
+- **Added as an option, off by default:** `keep_outline` fills only pinholes and leaves the outline alone. The gain is small and it costs no time. It is slightly worse with heavy motion blur (up to 2.7%).
+- **Shrinking the mask** by 10 pixels at process size lowers edge SAD by about 6% when the mask is too wide (up to 14%), but can make an accurate mask clearly worse (up to 12% with motion blur). So it is advice in the README, not a default.
+- **Keeping soft mask edges** (the network accepts them) gave no reliable gain: 1.1% better on soft masks, 1.6% worse on wide ones. Not added.
+- Limits: drawn figures, 1080p only, one mask frame. Script: `benchmarks/exp_mask.py`; numbers: `benchmarks/results/mask_1080p.json`.

@@ -12,6 +12,7 @@ Gizmo {
  erode 10
  addUserKnob {3 dilate l "mask dilate"}
  dilate 10
+ addUserKnob {6 keep_outline l "keep mask outline" t "Fill only pinholes in the mask and leave its outline as you drew it. A small gain on accurate masks, slightly worse with heavy motion blur. If the mask is drawn too wide, set mask erode higher than mask dilate to shrink it." -STARTLINE}
  addUserKnob {3 blend l "mask blend" t "Frames used to crossfade between correction masks."}
  blend 8
  addUserKnob {1 mask_frames l "mask frames" t "Frames where the masks are good. The first one seeds the solve; more of them correct it."}

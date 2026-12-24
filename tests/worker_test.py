@@ -2,7 +2,8 @@
 Feature tests for the worker: several people, correction masks, EXR and colour
 handling, and the failure messages. Uses the public MatAnyone2 sample clip.
 
-  venv\\Scripts\\python.exe tests\\worker_test.py
+  venv\\Scripts\\python.exe tests\\worker_test.py              everything
+  venv\\Scripts\\python.exe tests\\worker_test.py --part 1/2   half of it, to run beside --part 2/2
 """
 import json
 import os
@@ -304,14 +305,52 @@ def test_refine_and_uncertainty(folder):
           "%.5f" % np.abs(p["A"] - q["A"]).mean())
 
 
+def test_keep_outline(folder):
+    m = np.zeros((400, 400), np.uint8)
+    m[100:300, 100:300] = 255
+    m[100:180, 200:206] = 0                           # a narrow gap open to the outside
+    m[240:243, 150:153] = 0                           # a pinhole
+    m[220:260, 220:260] = 0                           # a real hole
+    want = m.copy()
+    want[240:243, 150:153] = 255
+    old = ma2_worker.prepare_mask(m, 10, 10)
+    ell = ma2_worker.ellipse(10)
+    check("keep outline: off gives the same mask as before", np.array_equal(old, cv2.erode(cv2.dilate(m, ell), ell)))
+    check("keep outline: off bridges a narrow gap", old[150, 203] == 255)
+    new = ma2_worker.prepare_mask(m, 10, 10, True)
+    check("keep outline: fills the pinhole and changes nothing else", np.array_equal(new, want))
+    small = ma2_worker.prepare_mask(m, 10, 20, True)
+    check("keep outline: erode above dilate shrinks", small[102, 150] == 0 and small[110, 150] == 255)
+    check("keep outline: empty and full masks survive",
+          not ma2_worker.prepare_mask(m * 0, 10, 10, True).any() and (ma2_worker.prepare_mask(m * 0 + 255, 10, 10, True) == 255).all())
+
+    two_people(folder)
+    mask = cv2.imread(folder + "/anna.png", cv2.IMREAD_GRAYSCALE)
+    ys, xs = np.nonzero(mask)
+    cv2.circle(mask, (int(np.median(xs)), int(np.median(ys))), 2, 0, -1)
+    cv2.imwrite(folder + "/anna.png", mask)
+    base = {"frames": "src/src.%04d.png", "first": 1001, "last": 1003, "people": [{"name": "anna", "masks": {"1001": "anna.png"}}]}
+    off = run(folder, dict(base, out="off/matte.%04d.exr"))
+    on = run(folder, dict(base, out="on/matte.%04d.exr", keep_outline=True))
+    if off.returncode or on.returncode:
+        return check("keep outline: solve", False, (off.stdout + on.stdout)[-800:])
+    d = np.abs(channels(folder + "/off/matte.1002.exr")["A"] - channels(folder + "/on/matte.1002.exr")["A"]).mean()
+    check("keep outline: solves, and the matte stays close", d < 0.01, "%.5f" % d)
+
+
 def main():
-    test_planning()
-    test_colour()
-    test_checksum()
+    part, parts = 1, 1
+    if "--part" in sys.argv:
+        part, parts = map(int, sys.argv[sys.argv.index("--part") + 1].split("/"))
+    if part == 1:
+        test_planning()
+        test_colour()
+        test_checksum()
     with tempfile.TemporaryDirectory() as root:
-        for test in (test_two_people, test_correction_masks, test_exr_input, test_failures,
-                     test_skip_empty_masks, test_cancel, test_watermark,
-                     test_refine_and_uncertainty):
+        tests = (test_two_people, test_correction_masks, test_exr_input, test_failures,
+                 test_skip_empty_masks, test_cancel, test_watermark,
+                 test_refine_and_uncertainty, test_keep_outline)
+        for test in tests[part - 1::parts]:
             folder = os.path.join(root, test.__name__).replace("\\", "/")
             os.makedirs(folder)
             test(folder)

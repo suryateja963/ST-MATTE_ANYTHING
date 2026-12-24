@@ -183,6 +183,7 @@ def _solve(node):
         "skip_empty_masks": True, "cancel_file": "cancel",
     }
     job["refine_edges"] = bool(node["refine_edges"].value())
+    job["keep_outline"] = bool(node["keep_outline"].value())
     job["uncertainty"] = bool(node["uncertainty"].value())
     mark = str(node["wm_text"].value()).strip()
     if mark:

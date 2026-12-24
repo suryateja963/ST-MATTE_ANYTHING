@@ -111,4 +111,6 @@ MatAnyone2 and its weights are not included. They are under [S-Lab License 1.0](
 ## Optional finishing
 
 - `--refine-edges` (node: "refine edges"): sharpens the matte along edges using the full-size plate. A small gain in tests; can be slightly worse on very noisy plates.
+- `--keep-outline` (node: "keep mask outline"): fills only pinholes in your mask and leaves its outline as drawn. About 3% less edge error in tests on accurate masks; slightly worse with heavy motion blur. Off by default.
+- Masks drawn too wide: set erode higher than dilate (for example `--erode 20 --dilate 10`) to shrink them. In tests this lowered edge error by about 6% on loose masks. Do not do it on accurate masks or thin subjects.
 - `--uncertainty` (node: "uncertainty channels"): adds `uncertainty.<name>`, showing partly transparent pixels and pixels two people both claim. A dark area does not prove the matte is right.
