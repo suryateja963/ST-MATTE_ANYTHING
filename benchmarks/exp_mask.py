@@ -82,10 +82,14 @@ def report(rows, methods):
             for k in ("band_sad", "grad", "temporal"):
                 get = lambda mm: {(r["case"], r["seed"], r["mask"]): r[k] for r in rows if r["method"] == mm and style in (None, r["mask"])}
                 b, v = get(methods[0]), get(method)
+                b = {q: b[q] for q in b if q in v}          # only where both were tried
+                if not b:
+                    break
                 out.append(100 * np.mean([v[q] / b[q] - 1 for q in b]))
                 if k == "band_sad":
                     wins, worst = sum(v[q] < b[q] for q in b), 100 * max(v[q] / b[q] - 1 for q in b)
-            print("%-28s %+6.1f%% %+6.1f%% %+6.1f%%   better in %d of %d, worst case %+.1f%%" % (method, *out, wins, len(b), worst))
+            if b:
+                print("%-28s %+6.1f%% %+6.1f%% %+6.1f%%   better in %d of %d, worst case %+.1f%%" % (method, *out, wins, len(b), worst))
 
 
 def main():
