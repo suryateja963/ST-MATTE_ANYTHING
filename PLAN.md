@@ -336,3 +336,9 @@ One private 4K plate (LogC3 EXR, one person), 16 frames per run, on the RTX 5060
 - [x] `keep_outline` (job file, `--keep-outline`, node checkbox "keep mask outline"): fills only enclosed pinholes instead of dilating and eroding the whole mask. About 3% less edge error on accurate masks, slightly worse with heavy motion blur, off by default. Keeping soft mask values was tried and dropped. Numbers in `BENCHMARKS.md`.
 - [x] All test programs run: smoke, worker 44 of 44, batch 5 of 5, queue 15 of 15, ONNX 6 of 6, node 24 of 24, button 19 of 19. The button test now also solves from Nuke with "refine edges", "uncertainty channels" and "keep mask outline" ticked (by script, not by hand).
 - [x] `tests/worker_test.py --part 1/2` and `--part 2/2` can run side by side.
+
+### 17. Quality guard
+- [x] `tests/quality_test.py`: solves four small drawn shots (hair, motion blur, dark on dark, two people crossing; hair and crossing also with "refine edges" and "keep mask outline") at 1280x720, size 480, and compares the mattes with saved scores (`tests/quality_reference.json`). About 30 s on its own. Fails if a score is worse than the saved one by more than a set margin, usually 3 to 5%.
+- [x] Checked that harmless changes pass (a repeat run, full precision instead of fp16, the ONNX backend) and that nine kinds of damage fail: no warm-up, a smaller process size, over-eroded masks, red and blue swapped, plates one frame late, a blurred matte, not-a-number pixels, edge refinement doing nothing, `keep_outline` ignored.
+- Limits: the crossing shot has wider margins (up to 15%) because rounding alone moves its scores by up to 11%. Tested on one GPU only; another card may need its own reference. Drawn shots: a pass means "not worse than before", not "good on real footage".
+- After a change that is meant to alter the mattes: run it, check the numbers, then `--update-reference`.
