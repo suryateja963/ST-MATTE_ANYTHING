@@ -1,0 +1,42 @@
+# Known limitations
+
+What this plugin does badly, cannot do, or has not been tested on. Numbers and methods are in [BENCHMARKS.md](BENCHMARKS.md). Quality was measured on drawn figures with a known true alpha, not on real people, so real shots can be better or worse.
+
+## Matte quality
+
+- **Hair:** dense hair comes out close to solid and fine loose strands are mostly lost. "refine edges" helps a little.
+- **Sheer cloth and glass** are the weakest cases. The model treats them as solid or as background, and it is confident when it is wrong.
+- **People who cross each other** can be mixed up: in the drawn crossing test the two mattes swapped for some frames. Each person is solved separately and does not know about the others. Add mask frames before and after the crossing.
+- **Heavy motion blur** has high edge error, and "keep mask outline" makes it slightly worse.
+- **Grain with JPEG damage:** "refine edges" can make the edge slightly worse.
+- **The uncertainty channel cannot see confident mistakes.** A dark area does not prove the matte is right.
+- **Long shots:** speed and memory stayed flat over 300 frames. Whether quality drifts over time was not measured.
+
+## Resolution
+
+- The model works at the "process size" (short side, 900 by default in Nuke) and the matte is enlarged to the output size. 1440 gave no overall gain, used 7.8 GB and was about 10 times slower.
+- **From Nuke, plates are limited to HD** (1920x1080), so that it works in Nuke Non-commercial. For mattes at full plate size, use the command line tool.
+
+## Colour
+
+- Input can be sRGB, linear or ARRI LogC3 (EI 800). Other camera formats (LogC4, S-Log3, V-Log, REDLog and so on) must be converted first. There is no OCIO support in the worker.
+
+## Output
+
+- Only mattes: no clean foreground colour and no despill.
+
+## Computer
+
+- Windows only. The Nuke node needs an NVIDIA GPU. About 4 GB of GPU memory is comfortable at size 900; 2 GB was not enough. The command line tool can run on the CPU at roughly 3 to 5 s per frame.
+- Tested on one computer: Windows 11, RTX 5060 Laptop 8 GB, 16 GB RAM, Nuke 17.1 Non-commercial. Other Nuke versions, other NVIDIA cards, a licensed Nuke and render farms are untested.
+- Solves run one at a time. Several people take proportionally longer.
+- The optional ONNX backend is not faster than PyTorch and uses more GPU memory.
+
+## Not tested yet
+
+- Pressing the buttons by hand (they are tested by script).
+- Real shots with overlapping people, or with a person who leaves and returns.
+
+## Use
+
+- **Non-commercial only**, because of the model's licence and this repository's own. See [LICENSE_INVENTORY.md](LICENSE_INVENTORY.md).

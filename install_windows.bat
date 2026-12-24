@@ -59,6 +59,7 @@ python -c "import torch;print('CUDA:',torch.cuda.is_available(),'|',torch.cuda.g
 
 echo.
 echo Done. The Nuke node finds this venv by itself.
+echo To check everything, run: check_install.bat --solve
 goto :eof
 
 :fail

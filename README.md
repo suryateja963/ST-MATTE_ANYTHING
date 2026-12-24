@@ -21,6 +21,14 @@ cd ST-MATTE_ANYTHING
 .\install_windows.bat
 ```
 
+Then check the install. It says what is wrong and how to fix it, changes nothing, and `--solve` adds a short test solve:
+
+```powershell
+.\check_install.bat --solve
+```
+
+To remove the plugin, see [UNINSTALL.md](UNINSTALL.md). Before relying on it, read [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md).
+
 ### Without internet
 
 On a computer that already has a working install, build a folder of every wheel, the MatAnyone2 source and the model (about 3 GB, not part of this repository):
@@ -83,6 +91,8 @@ venv\Scripts\python.exe tests\queue_test.py
 venv\Scripts\python.exe tests\batch_test.py
 venv\Scripts\python.exe tests\node_test.py
 venv\Scripts\python.exe tests\button_test.py
+venv\Scripts\python.exe tests\quality_test.py
+venv\Scripts\python.exe tests\doctor_test.py
 venv\Scripts\python.exe tests\onnx_test.py   # only after the ONNX setup below
 ```
 
@@ -106,7 +116,7 @@ The export writes about 215 MB into `worker/onnx_models/` (not committed). The f
 
 The code in this repository is under [PolyForm Noncommercial 1.0.0](LICENSE.md).
 
-MatAnyone2 and its weights are not included. They are under [S-Lab License 1.0](https://github.com/pq-yang/MatAnyone2/blob/main/LICENSE), which allows non-commercial use only.
+MatAnyone2 and its weights are not included. They are under [S-Lab License 1.0](https://github.com/pq-yang/MatAnyone2/blob/main/LICENSE.txt), which allows non-commercial use only. Everything else the plugin uses is listed in [LICENSE_INVENTORY.md](LICENSE_INVENTORY.md).
 
 ## Optional finishing
 

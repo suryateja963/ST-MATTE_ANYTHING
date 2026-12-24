@@ -342,3 +342,8 @@ One private 4K plate (LogC3 EXR, one person), 16 frames per run, on the RTX 5060
 - [x] Checked that harmless changes pass (a repeat run, full precision instead of fp16, the ONNX backend) and that nine kinds of damage fail: no warm-up, a smaller process size, over-eroded masks, red and blue swapped, plates one frame late, a blurred matte, not-a-number pixels, edge refinement doing nothing, `keep_outline` ignored.
 - Limits: the crossing shot has wider margins (up to 15%) because rounding alone moves its scores by up to 11%. Tested on one GPU only; another card may need its own reference. Drawn shots: a pass means "not worse than before", not "good on real footage".
 - After a change that is meant to alter the mattes: run it, check the numbers, then `--update-reference`.
+
+### 18. Install checker, uninstall, licence and limitations pages
+- [x] `check_install.bat` (`worker/ma2_doctor.py`, standard library only): checks plugin files, Python, package versions, GPU, model checksum, memory, cache folder and Nuke set-up, and gives a fix for each problem. `--solve` also mattes two frames. Changes nothing; shows the user folder as `~`.
+- [x] `tests/doctor_test.py`, 15 of 15: a healthy copy, 13 broken set-ups made in a temporary folder (each must give exactly the right message, with a fix), and a real run. A first version of the batch file called the wrong `find` when started from Git Bash; fixed.
+- [x] `UNINSTALL.md`, `KNOWN_LIMITATIONS.md`, `LICENSE_INVENTORY.md`. The README's link to the MatAnyone2 licence was dead and is fixed.
