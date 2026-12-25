@@ -15,6 +15,8 @@ Every entry has a source and a status. "Not verified" means a search result ment
 | **Matting Anything (MAM, image)** | SHI Labs, image matting from SAM. | [repo](https://github.com/SHI-Labs/Matting-Anything) | public | not shown | Image only. |
 | ViTMatte, MaGGIe | A search returned no licence text for either. | - | - | - | Licence **not verified**. |
 
+Newer findings, with licences checked at the source: [MODEL_COMPARISON.md](MODEL_COMPARISON.md) (25 December 2026).
+
 ## Gaps to close before any model decision
 
 - Read the actual licence files (SAM License; the VideoMaMa licence chain; MAM2; RVM) before planning any use.
