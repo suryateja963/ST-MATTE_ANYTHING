@@ -20,7 +20,8 @@ What this plugin does badly, cannot do, or has not been tested on. Numbers and m
 
 ## Colour
 
-- Input can be sRGB, linear or ARRI LogC3 (EI 800). Other camera formats (LogC4, S-Log3, V-Log, REDLog and so on) must be converted first. There is no OCIO support in the worker.
+- Input can be sRGB, linear, ARRI LogC3 (EI 800) or LogC4, Sony S-Log3 (S-Gamut3.Cine or S-Gamut3), Panasonic V-Log or RED Log3G10. Other camera formats (Canon Log, Blackmagic, DaVinci Intermediate and so on) must be converted first; in Nuke, a Read node set to the right colour space does that. There is no OCIO support in the worker.
+- The camera formulas were checked against OpenColorIO and on made-up log plates, not on real footage from those cameras (LogC3 was). They expect full-range values; a video-range ("legal") file must be expanded first.
 
 ## Output
 

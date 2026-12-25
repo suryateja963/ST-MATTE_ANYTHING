@@ -96,7 +96,7 @@ def load_config(root, home, rep):
 
 def check_files(root, rep):
     need = ["worker/ma2_worker.py", "worker/ma2_queue.py", "worker/ma2_refine.py", "worker/ma2_watermark.py",
-            "nuke/MatAnyone2.gizmo", "nuke/matanyone2_nuke.py", "nuke/menu.py", "requirements.txt"]
+            "worker/ma2_colour.py", "nuke/MatAnyone2.gizmo", "nuke/matanyone2_nuke.py", "nuke/menu.py", "requirements.txt"]
     missing = [n for n in need if not os.path.isfile(os.path.join(root, n))]
     if missing:
         rep.line("FAIL", "plugin files are missing: " + ", ".join(missing), "Download the plugin again.")

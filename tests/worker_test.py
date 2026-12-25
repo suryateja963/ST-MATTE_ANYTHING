@@ -7,6 +7,7 @@ handling, and the failure messages. Uses the public MatAnyone2 sample clip.
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -18,6 +19,7 @@ import OpenEXR
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "worker"))
+import ma2_colour  # noqa: E402
 import ma2_worker  # noqa: E402
 
 WORKER = os.path.join(ROOT, "worker", "ma2_worker.py")
@@ -89,6 +91,74 @@ def test_colour():
     check("colour: LogC3 18% grey lands near sRGB 0.46", bool(np.all(np.abs(grey - 0.46) < 0.01)), str(grey.round(3)))
     lin = ma2_worker.to_srgb(np.full((1, 1, 3), 0.18, np.float32), "linear")[0, 0, 0]
     check("colour: linear 18% grey lands near sRGB 0.46", abs(float(lin) - 0.461) < 0.01, "%.3f" % lin)
+
+
+def test_camera_colour():
+    """Against OpenColorIO 2.4 (ACES studio config). That config takes every camera to ACES white and back
+    with two different methods, which shifts colours a little; `trip` is that shift, so it can be compared."""
+    with open(os.path.join(ROOT, "tests", "camera_colour_reference.json")) as f:
+        ref = json.load(f)
+
+    def white(xy):
+        return np.array([xy[0] / xy[1], 1, (1 - sum(xy)) / xy[1]])
+
+    def adapt(m, a, b):
+        m = np.array(m)
+        return np.linalg.inv(m) @ np.diag((m @ white(b)) / (m @ white(a))) @ m
+
+    bradford = [[.8951, .2664, -.1614], [-.7502, 1.7135, .0367], [.0389, -.0685, 1.0296]]
+    cat02 = [[.7328, .4296, -.1624], [-.7036, 1.6975, .0061], [.003, .0136, .9834]]
+    d65, aces, xyz = ma2_colour.D65, (.32168, .33767), ma2_colour._to_xyz(ma2_colour.REC709)
+    trip = np.linalg.inv(xyz) @ adapt(bradford, aces, d65) @ adapt(cat02, d65, aces) @ xyz
+    for name in ma2_colour.CAMERAS:
+        got = ma2_colour.camera_to_linear(np.array(ref["pixels"], np.float32), name)
+        if name in ("logc4", "slog3", "slog3sg3"):
+            got = got @ trip.T
+        off = np.abs(got - ref[name]) / np.maximum(np.abs(ref[name]), 0.1)
+        check("camera colour: %s matches OpenColorIO" % name, off.max() < 2e-4, "largest difference %.6f" % off.max())
+    with open(os.path.join(ROOT, "nuke", "MatAnyone2.gizmo")) as f:
+        menu = re.findall(r'"([^"]*)"', re.search(r"plate_colour.* M \{(.*)\}\}", f.read()).group(1))
+    with open(os.path.join(ROOT, "nuke", "matanyone2_nuke.py")) as f:
+        order = re.findall(r'"(\w+)"', re.search(r"PLATE_COLOURS = \((.*?)\)", f.read()).group(1))
+    words = {"srgb": "as read", "logc3": "LogC3", "logc4": "LogC4", "slog3": "S-Gamut3.Cine", "slog3sg3": "S-Gamut3 ",
+             "vlog": "V-Log", "log3g10": "Log3G10"}
+    check("camera colour: the node's menu and script list them in the same order",
+          len(menu) == len(order) and all(words[o] in m for o, m in zip(order, menu))
+          and set(order) == set(ma2_colour.COLORSPACES) - {"linear"}, str(order))
+    wild = ma2_worker.to_srgb(np.full((2, 2, 3), 60.0, np.float32), "log3g10")
+    check("camera colour: values far out of range stay finite", bool(np.isfinite(wild).all()))
+
+
+def encode(srgb, name):
+    """An sRGB picture as that camera would have recorded it (the curve is inverted with a table)."""
+    linear = np.where(srgb <= 0.04045, srgb / 12.92, ((srgb + 0.055) / 1.055) ** 2.4)
+    curve, matrix = ma2_colour.CAMERAS[name]
+    codes = np.linspace(-0.2, 1, 200001)
+    return np.interp(linear @ np.linalg.inv(matrix.astype(np.float64)).T, curve(codes), codes)
+
+
+def test_camera_plates(folder):
+    img = cv2.imread(CLIP % 0)[..., ::-1] / 255.0
+    dull = img.max(axis=-1) < 0.9          # brighter pixels are changed by the highlight roll-off on purpose
+    for name in ma2_colour.CAMERAS:
+        path = folder + "/%s.png" % name
+        code = np.clip(encode(img, name), 0, 1)
+        cv2.imwrite(path, (code[..., ::-1] * 65535 + 0.5).astype(np.uint16))
+        off = np.abs(ma2_worker.read_frame(path, name) - img)[dull].max()
+        check("camera plate: %s reads back as the original picture" % name, off < 0.01, "largest difference %.4f" % off)
+    os.makedirs(folder + "/log")
+    for i in range(6):
+        code = np.clip(encode(cv2.imread(CLIP % i)[..., ::-1] / 255.0, "slog3"), 0, 1)
+        cv2.imwrite(folder + "/log/p.%04d.png" % i, (code[..., ::-1] * 65535 + 0.5).astype(np.uint16))
+    mattes = []
+    for frames, space, out in ((CLIP, "srgb", "a"), ("log/p.%04d.png", "slog3", "b"), ("log/p.%04d.png", "srgb", "c")):
+        r = run(folder, {"frames": frames, "first": 0, "last": 5, "out": out + "/m.%04d.exr", "colorspace": space,
+                         "people": [{"name": "anna", "masks": {"0": MASK}}]})
+        if r.returncode != 0:
+            return check("camera plate: solve", False, r.stdout[-800:])
+        mattes.append(channels(folder + "/%s/m.0005.exr" % out)["A"])
+    right, wrong = [np.abs(m - mattes[0]).mean() for m in mattes[1:]]
+    check("camera plate: S-Log3 gives the same matte as the sRGB original", right < 0.002, "%.5f (%.5f if read as sRGB)" % (right, wrong))
 
 
 def two_people(folder):
@@ -364,12 +434,13 @@ def main():
     if part == 1:
         test_planning()
         test_colour()
+        test_camera_colour()
         test_checksum()
         test_combine()
     with tempfile.TemporaryDirectory() as root:
         tests = (test_two_people, test_correction_masks, test_exr_input, test_failures,
                  test_skip_empty_masks, test_cancel, test_watermark,
-                 test_refine_and_uncertainty, test_keep_outline)
+                 test_refine_and_uncertainty, test_keep_outline, test_camera_plates)
         for test in tests[part - 1::parts]:
             folder = os.path.join(root, test.__name__).replace("\\", "/")
             os.makedirs(folder)

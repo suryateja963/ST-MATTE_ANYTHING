@@ -78,7 +78,7 @@ The worker does the upscale back to output size.
 
 ### Colour
 - In Nuke, the plate is written through an sRGB Write. A "plate colour" menu covers plates still LogC3 encoded in Nuke: as read by Nuke (default), or ARRI LogC3, which is written raw and converted by the worker. Linear plates need no option, because Nuke's Write converts them.
-- The command line tool takes `--colorspace srgb|linear|logc3`.
+- The command line tool takes `--colorspace srgb|linear|logc3`, and the camera formats of step 20.
 - LogC3 is converted by the same worker code for both.
 
 ### Correction masks
@@ -353,3 +353,10 @@ One private 4K plate (LogC3 EXR, one person), 16 frames per run, on the RTX 5060
 - [x] The combined alpha `A` is now the people's mattes added together, at most 1. It was the larger of the two, which left a half-transparent line where two people touch, because each edge pixel is only partly covered by each person. `matte.<name>` channels are unchanged, and so is `A` wherever only one person is present. The watermark is put on after adding, so it is not doubled.
 - [x] Checked on two real shots (private). See-through pixels in the contact area, old and new: 20.5% to 0.4%, 38.8% to 4.7% and 49.5% to 44.1% on frames of one shot; 3.1% to 0.7%, 11.5% to 8.8% and 8.4% to 3.0% on the other. The frames that barely improve have a fast, blurred hand at the contact: the two mattes themselves stop short of each other. Not solved.
 - [x] Tests: worker 48 of 48, quality 6 of 6 with unchanged scores, batch, smoke, queue, doctor, ONNX, node and button tests pass.
+
+### 20. More camera colour formats (version 2)
+- [x] `worker/ma2_colour.py`: ARRI LogC4, Sony S-Log3 (S-Gamut3.Cine and S-Gamut3), Panasonic V-Log and RED Log3G10, for `--colorspace`, job files, the batch tool and the node's "plate colour" menu. Defaults and existing formats are unchanged.
+- [x] Checked against OpenColorIO 2.4 as shipped with Nuke (saved values in `tests/camera_colour_reference.json`): largest difference 0.0014%. For LogC4 and S-Log3 that is after allowing for a small colour shift in the config itself, which goes to ACES white and back with two different methods; the worker converts directly.
+- [x] A made-up S-Log3 plate gives the same matte as its sRGB original (mean difference 0.00004). Read as sRGB by mistake it is 0.00257 on this easy clip, so the wrong setting may not be obvious.
+- [ ] Real footage from these cameras. Not tested: none was at hand.
+- Not added: OCIO in the worker (a new dependency; Nuke's Read already does it), Canon, Blackmagic and DaVinci formats.

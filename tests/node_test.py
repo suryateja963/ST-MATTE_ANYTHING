@@ -56,7 +56,7 @@ with n:
     write_src = nuke.toNode("WriteSrc")
     write_mask = nuke.toNode("WriteMask")
     pick = nuke.toNode("Pick")
-for colour in (0, 1):
+for colour in (0, 1, 6):
     n["plate_colour"].setValue(colour)
     write_src["file"].setValue(work + "/src%d.%%04d.png" % colour)
     nuke.execute(write_src, 1001, 1001)
@@ -146,7 +146,8 @@ def run(width, height):
             check(label + name, close(got["R"], red) and close(got["A"], [1, 1, 0])
                   and close(got["matte.anna"], [1, 0, 0]) and close(got["matte.ben"], [0, 1, 0]), str(got))
 
-    for colour, expected, name in ((0, 0.461, "as read is written as sRGB"), (1, 0.18, "LogC3 is written raw")):
+    for colour, expected, name in ((0, 0.461, "as read is written as sRGB"), (1, 0.18, "LogC3 is written raw"),
+                                   (6, 0.18, "RED Log3G10 is written raw")):
         img = cv2.imread(work + "/src%d.1001.png" % colour, cv2.IMREAD_UNCHANGED)
         value = None if img is None else img[small_h // 2, small_w // 2, 0] / 65535.0
         check(label + "plate " + name, img is not None and img.shape[:2] == (small_h, small_w)

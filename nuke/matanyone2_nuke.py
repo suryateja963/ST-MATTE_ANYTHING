@@ -55,6 +55,7 @@ def clean_env():
     return env
 
 
+PLATE_COLOURS = ("srgb", "logc3", "logc4", "slog3", "slog3sg3", "vlog", "log3g10")  # same order as the menu in the gizmo
 NO_WINDOW = 0x08000000 if sys.platform.startswith("win") else 0
 
 
@@ -178,7 +179,7 @@ def _solve(node):
         "max_size": -1 if size == "full" else int(size),
         "warmup": int(node["warmup"].value()), "erode": int(node["erode"].value()),
         "dilate": int(node["dilate"].value()), "blend": int(node["blend"].value()),
-        "colorspace": "logc3" if int(node["plate_colour"].getValue()) == 1 else "srgb",
+        "colorspace": PLATE_COLOURS[int(node["plate_colour"].getValue())],
         "out_size": [out_w, out_h],
         "skip_empty_masks": True, "cancel_file": "cancel",
     }

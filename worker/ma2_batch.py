@@ -19,6 +19,7 @@ import re
 import sys
 import time
 
+import ma2_colour
 import ma2_queue
 
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -123,7 +124,7 @@ def wait(queue, shots):
 def main():
     p = argparse.ArgumentParser(description="Solve MatAnyone2 shot folders")
     p.add_argument("shots", nargs="+", help="shot folders, each with frames/ and masks/")
-    p.add_argument("--colorspace", choices=("srgb", "linear", "logc3"),
+    p.add_argument("--colorspace", choices=ma2_colour.COLORSPACES,
                    help="colour space of the frames (default: linear for EXR, srgb otherwise)")
     p.add_argument("--max-size", type=int, default=900, help="process at this short side; -1 = full size")
     p.add_argument("--warmup", type=int, default=10)

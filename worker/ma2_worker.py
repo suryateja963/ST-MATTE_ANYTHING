@@ -51,6 +51,7 @@ import numpy as np
 import torch
 import OpenEXR
 
+import ma2_colour
 import ma2_queue
 import ma2_refine
 import ma2_watermark
@@ -59,7 +60,7 @@ DEFAULTS = {"max_size": 720, "warmup": 10, "erode": 10, "dilate": 10, "blend": 8
             "colorspace": "srgb", "out_size": None, "ckpt": None, "device": "auto", "fp16": True,
             "skip_empty_masks": False, "cancel_file": None, "backend": "torch", "onnx_dir": None, "watermark": None, "profile": False,
             "refine_edges": False, "uncertainty": False, "keep_outline": False}
-COLORSPACES = ("srgb", "linear", "logc3")
+COLORSPACES = ma2_colour.COLORSPACES
 CKPT_URL = "https://github.com/pq-yang/MatAnyone2/releases/download/v1.0.0/matanyone2.pth"
 CKPT_SHA256 = "5e9821e4087231427376b437c85bb6e072b41e582314f06fd524f75bc4af5914"  # a .pth file is a pickle: only load the known one
 
@@ -252,6 +253,8 @@ def _to_srgb(rgb, colorspace):
         cut, a, b, c, d, e, f = 0.010591, 5.555556, 0.052272, 0.247190, 0.385537, 5.367655, 0.092809
         lin = np.where(rgb > e * cut + f, (np.power(10.0, (rgb - d) / c) - b) / a, (rgb - f) / e)
         return linear_to_srgb(lin.astype(np.float32) @ AWG3_TO_709.T).astype(np.float32)
+    if colorspace in ma2_colour.CAMERAS:
+        return linear_to_srgb(ma2_colour.camera_to_linear(rgb, colorspace)).astype(np.float32)
     return np.clip(rgb, 0, 1).astype(np.float32)
 
 

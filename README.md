@@ -70,7 +70,18 @@ shots/sh010/masks/person_anna.1001.png     person and frame come from the name
 venv\Scripts\python.exe worker\ma2_batch.py shots\sh010 shots\sh020
 ```
 
-Mattes are written to `shots/sh010/matte/`. EXR frames are read as linear; for ARRI LogC3 add `--colorspace logc3`.
+Mattes are written to `shots/sh010/matte/`. EXR frames are read as linear and other files as sRGB. For log footage, add `--colorspace` with one of:
+
+| Value | Footage |
+|---|---|
+| `logc3` | ARRI LogC3 (EI 800) |
+| `logc4` | ARRI LogC4 |
+| `slog3` | Sony S-Log3, S-Gamut3.Cine |
+| `slog3sg3` | Sony S-Log3, S-Gamut3 |
+| `vlog` | Panasonic V-Log |
+| `log3g10` | RED Log3G10 |
+
+In Nuke, use the node's "plate colour" menu, and only when the plate looks flat because it is still log encoded.
 
 ## Test
 
