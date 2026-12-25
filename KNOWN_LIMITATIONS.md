@@ -26,7 +26,9 @@ What this plugin does badly, cannot do, or has not been tested on. Numbers and m
 
 ## Output
 
-- Only mattes: no clean foreground colour and no despill.
+- Clean edge colour and spill removal are in the Nuke node only. The command line tool writes mattes only.
+- **"clean edge colour" borrows colour from nearby**, so thin hair right beside skin or bright clothes can pick up a faint tint of them.
+- **"remove spill" cannot tell spill from real green** (or blue): clothes and props of that colour go dull. "strong" can turn yellow towards orange.
 
 ## Computer
 

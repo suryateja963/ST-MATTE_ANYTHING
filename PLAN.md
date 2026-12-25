@@ -368,3 +368,11 @@ One private 4K plate (LogC3 EXR, one person), 16 frames per run, on the RTX 5060
 - [x] `tests/fullsize_test.py`, 16 of 16 in Nuke Non-commercial: linear EXR, raw S-Log3, refine edges, the refusals and a plate that looks different. Also a private 4096x2312 LogC3 shot through the node, 8 frames: 18.6 s against 13.4 s at HD, both 1.85 GB.
 - [x] Quality measured (`BENCHMARKS.md`): hardly any gain. More detail needs a better model, not more pixels.
 - Not tested: a licensed Nuke, stereo or multi-part EXR.
+
+### 22. Clean edge colour and spill removal (version 2)
+- [x] Two controls on the node, both off by default. They are ordinary Nuke nodes inside the gizmo, so they work live on the plate at its own size and colour, and the alpha and `matte.<name>` channels never change.
+- [x] "clean edge colour": estimates the person's and the background's colour near each soft pixel from blurred, alpha-weighted copies of the plate, and removes the background's share (the blur fusion method of Forte, 2021). Solid pixels are left exactly as they are.
+- [x] "remove spill" (green or blue; gentle, medium, strong): cuts the screen's channel to a limit between the larger of the other two (gentle) and their average (strong).
+- [x] `tests/spill_test.py`, 10 of 10 in Nuke Non-commercial, on a drawn person with known colour: edge error 23.0 to 14.6 on green and 39.1 to 24.0 on blue; the screen's tint at the edges drops to 0.
+- [x] Three private 4K green-screen shots, one frame each, through the node: the green tint at the edges drops from 65-97 to under 0.1 (x1000), and yellow, red and skin look unchanged with "gentle". Thin hair beside bare skin picks up a faint reddish edge.
+- Not done: the command line tool, matching the light of the new background, and raw log plates, which should be converted before these controls are used.

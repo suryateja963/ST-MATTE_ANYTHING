@@ -57,6 +57,8 @@ nuke.pluginAddPath("<your path>/ST-MATTE_ANYTHING/nuke")
 
 For a plate above HD, tick **full-size mattes** to get mattes at the plate's own size. The plate must come straight from a Read node. Edge quality is about the same as an enlarged HD matte.
 
+To put the person over a new background, tick **clean edge colour**: it takes the old background's colour out of hair and soft edges. For a green or blue screen, also set **remove spill**. Both work at once, without solving again, and never change the alpha.
+
 The alpha holds everyone (the people's mattes added together, at most 1), and `matte.<name>` holds each person.
 
 ## Use it without Nuke

@@ -38,6 +38,9 @@ Gizmo {
  addUserKnob {2 matte_file l "matte files"}
  addUserKnob {6 loaded l "show mattes" +STARTLINE}
  addUserKnob {6 premult l premultiply +STARTLINE}
+ addUserKnob {6 edge_colour l "clean edge colour" t "Takes the old background's colour out of the soft edges (hair, motion blur), so no fringe shows over a new background. Works on any background. Needs the mattes shown; no new solve. Changes the colour only, never the alpha." +STARTLINE}
+ addUserKnob {4 despill l "remove spill" t "Takes the colour cast of a green or blue screen off the person. Use it with clean edge colour. It also dulls clothes that really are that colour." M {off green blue}}
+ addUserKnob {4 despill_strength l "" t "Gentle keeps yellow, orange and skin as they are. Strong removes more, but can turn yellow towards orange." -STARTLINE M {gentle medium strong}}
 }
  Input {
   inputs 0
@@ -108,6 +111,55 @@ push $SRC
   inputs 2
   channels all
   name CopyMattes
+ }
+set MATTED [stack 0]
+ Expression {
+  expr0 "r * (1 - a)"
+  expr1 "g * (1 - a)"
+  expr2 "b * (1 - a)"
+  expr3 "1 - a"
+  disable {{!parent.edge_colour}}
+  name BehindPremult
+ }
+ Blur {
+  channels rgba
+  size {{"height * 0.055"}}
+  disable {{!parent.edge_colour}}
+  name BehindColour
+ }
+push $MATTED
+ Premult {
+  disable {{!parent.edge_colour}}
+  name PersonPremult
+ }
+ Blur {
+  channels rgba
+  size {{"height * 0.055"}}
+  disable {{!parent.edge_colour}}
+  name PersonColour
+ }
+push $MATTED
+ MergeExpression {
+  inputs 2
+  expr0 "Aa > 0.0001 && Ba < 1 ? Ar / Aa * (1 - Ba * Ba) + Ba * Br : Br"
+  expr1 "Aa > 0.0001 && Ba < 1 ? Ag / Aa * (1 - Ba * Ba) + Ba * Bg : Bg"
+  expr2 "Aa > 0.0001 && Ba < 1 ? Ab / Aa * (1 - Ba * Ba) + Ba * Bb : Bb"
+  disable {{!parent.edge_colour}}
+  name EdgeAddPerson
+ }
+ MergeExpression {
+  inputs 2
+  expr0 "Ba < 1 ? max(0, Br - (Aa > 0.0001 ? Ba * (1 - Ba) * Ar / Aa : 0)) : Br"
+  expr1 "Ba < 1 ? max(0, Bg - (Aa > 0.0001 ? Ba * (1 - Ba) * Ag / Aa : 0)) : Bg"
+  expr2 "Ba < 1 ? max(0, Bb - (Aa > 0.0001 ? Ba * (1 - Ba) * Ab / Aa : 0)) : Bb"
+  disable {{!parent.edge_colour}}
+  name EdgeTakeBehind
+ }
+ Expression {
+  expr1 "parent.despill == 1 ? min(g, max(r, b) + (r + b - 2 * max(r, b)) * parent.despill_strength / 4) : g"
+  expr2 "parent.despill == 2 ? min(b, max(r, g) + (r + g - 2 * max(r, g)) * parent.despill_strength / 4) : b"
+  disable {{parent.despill==0}}
+  name Despill
  }
  Premult {
   disable {{!parent.premult}}
