@@ -13,7 +13,7 @@ This is the single plan. It was written on 20 December 2026.
 | Language | Python. Third-party compiled plugins don't load in Non-commercial |
 | People | No fixed limit. One `masks` input, one layer per person |
 | Correction masks | Any frame, blended with an adjustable length (default 8 frames) |
-| Sizes | Nuke output is at most HD; the command line tool outputs full plate size |
+| Sizes | Nuke output is at most HD, or full plate size with the option of step 21; the command line tool outputs full plate size |
 | Colour | The model is fed viewable sRGB frames; log and linear plates are converted first |
 | Process size | Default 900 on an 8 GB GPU. 1080 is far slower |
 | Batch | Queue inside Nuke and a command line tool, sharing one job format |
@@ -360,3 +360,11 @@ One private 4K plate (LogC3 EXR, one person), 16 frames per run, on the RTX 5060
 - [x] A made-up S-Log3 plate gives the same matte as its sRGB original (mean difference 0.00004). Read as sRGB by mistake it is 0.00257 on this easy clip, so the wrong setting may not be obvious.
 - [ ] Real footage from these cameras. Not tested: none was at hand.
 - Not added: OCIO in the worker (a new dependency; Nuke's Read already does it), Canon, Blackmagic and DaVinci formats.
+
+### 21. Full-size mattes from Nuke (version 2)
+- [x] Checkbox "full-size mattes", off by default. For plates above HD the worker reads the plate files behind the Read node itself and writes mattes at the plate's size. Nuke Non-commercial cannot render above HD, and its limit is not worked around: Nuke only writes the masks and one HD picture.
+- [x] That picture is compared with the plate file (`plate_check` in the job file). It finds the colour space, and stops the job with a message if the file does not look like the plate in Nuke or has another size.
+- [x] Refused with a message before solving: a node between the Read and the plate (Dots are fine), a frame offset, a missing frame, other file types. Mask erode and dilate are scaled so they mean the same as at HD.
+- [x] `tests/fullsize_test.py`, 16 of 16 in Nuke Non-commercial: linear EXR, raw S-Log3, refine edges, the refusals and a plate that looks different. Also a private 4096x2312 LogC3 shot through the node, 8 frames: 18.6 s against 13.4 s at HD, both 1.85 GB.
+- [x] Quality measured (`BENCHMARKS.md`): hardly any gain. More detail needs a better model, not more pixels.
+- Not tested: a licensed Nuke, stereo or multi-part EXR.

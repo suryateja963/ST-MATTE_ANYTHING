@@ -153,11 +153,14 @@ def _solve(node):
     width, height = src.width(), src.height()
     scale = min(1.0, 1920.0 / width, 1080.0 / height)
     out_w, out_h = int(width * scale + 0.5), int(height * scale + 0.5)
+    # Above HD, and only if asked: the worker reads the plate files itself and writes mattes at their full size.
+    plates = plate_files(src, first, last) if node["full_size"].value() and scale < 1 else None
+    full_w, full_h = (width, height) if plates else (out_w, out_h)
     frames = last - first + 1
     root = cache_root(node)
     os.makedirs(root, exist_ok=True)
     # plate PNGs, then the worker's intermediate and matte files, all at most this big
-    need = frames * out_w * out_h * (6 + 4 * len(people)) + 500 * 2 ** 20
+    need = frames * full_w * full_h * ((0 if plates else 6) + 4 * len(people)) + 500 * 2 ** 20
     free = shutil.disk_usage(root).free
     if free < need:
         raise ValueError("not enough disk space in %s: %.1f GB free, up to %.1f GB needed"
@@ -186,6 +189,14 @@ def _solve(node):
     job["refine_edges"] = bool(node["refine_edges"].value())
     job["keep_outline"] = bool(node["keep_outline"].value())
     job["uncertainty"] = bool(node["uncertainty"].value())
+    if plates:
+        raw = job["colorspace"] != "srgb"
+        job.update(frames=plates, out_size=[width, height],
+                   colorspace=job["colorspace"] if raw else "auto",
+                   plate_check={"frame": marks[0], "image": "src/check.%04d.png" % marks[0], "raw": raw})
+        # these count plate pixels, so keep them the same size on the picture; "full" means HD height as before
+        job["erode"], job["dilate"] = int(round(job["erode"] / scale)), int(round(job["dilate"] / scale))
+        job["max_size"] = 1080 if job["max_size"] < 0 else job["max_size"]
     mark = str(node["wm_text"].value()).strip()
     if mark:
         corners = ("bottom-right", "bottom-left", "top-right", "top-left")
@@ -202,8 +213,12 @@ def _solve(node):
         write_src = nuke.toNode("WriteSrc")
         write_mask = nuke.toNode("WriteMask")
         pick = nuke.toNode("Pick")
-    write_src["file"].setValue(job_dir + "/src/src.%04d.png")
-    nuke.execute(write_src, first, last)
+    if plates:  # one picture, so the worker can check that the files look the same as the plate in Nuke
+        write_src["file"].setValue(job_dir + "/src/check.%04d.png")
+        nuke.execute(write_src, marks[0], marks[0])
+    else:
+        write_src["file"].setValue(job_dir + "/src/src.%04d.png")
+        nuke.execute(write_src, first, last)
     for name, channel in people:
         for i in range(3):
             pick["expr%d" % i].setValue(channel)
@@ -212,6 +227,43 @@ def _solve(node):
             nuke.execute(write_mask, f, f)
 
     submit(node, cfg, job_dir)
+
+
+PLATE_FILES = (".exr", ".png", ".jpg", ".jpeg", ".tif", ".tiff")
+
+
+def frame_pattern(path):
+    """'plate.####.exr' or 'plate.%04d.exr' as a pattern for Python's %, or None if it is not a sequence."""
+    m = re.search(r"%0?\d*d|#+", path)
+    if not m or re.search(r"%0?\d*d|#+", path[m.end():]):
+        return None
+    number = m.group(0) if m.group(0)[0] == "%" else "%%0%dd" % len(m.group(0))
+    return path[:m.start()].replace("%", "%%") + number + path[m.end():].replace("%", "%%")
+
+
+def plate_files(src, first, last):
+    """The files behind the plate, for the worker to read itself. Only when nothing changes them on the way."""
+    read = src
+    for _ in range(3):  # each step uses up one of the few node lookups Non-commercial allows
+        if read is None or read.Class() != "Dot":
+            break
+        read = read.input(0)
+    turn_off = "or turn off 'full-size mattes'"
+    if read is None or read.Class() != "Read":
+        raise ValueError("full-size mattes need the 'src' input to come straight from a Read node. Connect the Read, " + turn_off)
+    if str(read["frame"].value()).strip():
+        raise ValueError("full-size mattes cannot follow the frame offset set on the Read. Clear it, " + turn_off)
+    path = nuke.filename(read) or ""
+    pattern = frame_pattern(path)
+    if pattern is None or os.path.splitext(path)[1].lower() not in PLATE_FILES:
+        raise ValueError("full-size mattes need an EXR, PNG, JPG or TIFF sequence, not %s. Convert it, %s"
+                         % (os.path.basename(path) or "an empty Read", turn_off))
+    if not os.path.isabs(pattern):
+        raise ValueError("full-size mattes need a full path in the Read, not %s. Change it, %s" % (path, turn_off))
+    for f in range(first, last + 1):
+        if not os.path.isfile(pattern % f):
+            raise ValueError("missing plate frame: %s" % (pattern % f))
+    return pattern
 
 
 def submit(node, cfg, job_dir):

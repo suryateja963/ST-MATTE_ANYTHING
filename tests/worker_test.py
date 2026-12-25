@@ -146,6 +146,12 @@ def test_camera_plates(folder):
         cv2.imwrite(path, (code[..., ::-1] * 65535 + 0.5).astype(np.uint16))
         off = np.abs(ma2_worker.read_frame(path, name) - img)[dull].max()
         check("camera plate: %s reads back as the original picture" % name, off < 0.01, "largest difference %.4f" % off)
+        cv2.imwrite(folder + "/shown.png", (img[..., ::-1] * 255 + 0.5).astype(np.uint8))
+        job = {"frames": path, "colorspace": "auto", "out_size": None,
+               "plate_check": {"frame": 0, "image": folder + "/shown.png"}}
+        job["frames"] = path.replace(name, name + "%.0s")      # the same file for every frame
+        ma2_worker.check_plate(job)
+        check("plate check: %s is recognised" % name, job["colorspace"] == name, job["colorspace"])
     os.makedirs(folder + "/log")
     for i in range(6):
         code = np.clip(encode(cv2.imread(CLIP % i)[..., ::-1] / 255.0, "slog3"), 0, 1)

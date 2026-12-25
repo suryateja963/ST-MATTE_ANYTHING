@@ -34,6 +34,10 @@ Optional: "keep_outline": true fills only enclosed pinholes in the masks and lea
 Optional, both off by default: "refine_edges": true sharpens the enlarged matte along edges using the
 full-size plate; "uncertainty": true adds a channel uncertainty.<name> to the EXR showing where the matte is
 most likely wrong (partly transparent, or claimed by two people).
+
+Optional: "plate_check": {"frame": 1001, "image": "src/check.1001.png", "raw": false} is what the Nuke node sends
+when the frames are the user's own full-size files: a picture of one frame as Nuke shows it. The file must look
+the same or the job stops. With "colorspace": "auto" it also finds the colour space of the files.
 """
 import argparse
 import collections
@@ -59,7 +63,7 @@ import ma2_watermark
 DEFAULTS = {"max_size": 720, "warmup": 10, "erode": 10, "dilate": 10, "blend": 8,
             "colorspace": "srgb", "out_size": None, "ckpt": None, "device": "auto", "fp16": True,
             "skip_empty_masks": False, "cancel_file": None, "backend": "torch", "onnx_dir": None, "watermark": None, "profile": False,
-            "refine_edges": False, "uncertainty": False, "keep_outline": False}
+            "refine_edges": False, "uncertainty": False, "keep_outline": False, "plate_check": None}
 COLORSPACES = ma2_colour.COLORSPACES
 CKPT_URL = "https://github.com/pq-yang/MatAnyone2/releases/download/v1.0.0/matanyone2.pth"
 CKPT_SHA256 = "5e9821e4087231427376b437c85bb6e072b41e582314f06fd524f75bc4af5914"  # a .pth file is a pickle: only load the known one
@@ -170,7 +174,9 @@ def load_job(a):
     job["frames"], job["out"] = absolute(job["frames"]), absolute(job["out"])
     if job["cancel_file"]:
         job["cancel_file"] = absolute(job["cancel_file"])
-    if job["colorspace"] not in COLORSPACES:
+    if job["plate_check"]:
+        job["plate_check"] = dict(job["plate_check"], image=absolute(job["plate_check"]["image"]))
+    if job["colorspace"] not in COLORSPACES and not (job["colorspace"] == "auto" and job["plate_check"]):
         raise JobError("colorspace must be one of %s" % ", ".join(COLORSPACES))
     if job["last"] < job["first"]:
         raise JobError("the last frame is before the first frame")
@@ -437,11 +443,57 @@ def pass_sequence(mark, step, weights):
 
 
 # --------------------------------------------------------------------------- run
+def plate_difference(shown, plate):
+    """How far apart two sRGB pictures of the same frame are (mean, 95th percentile), ignoring fine detail and
+    highlights, which Nuke clips and the worker rolls off."""
+    size = (240, max(1, int(round(240.0 * shown.shape[0] / shown.shape[1]))))
+    a, b = [cv2.resize(x, size, interpolation=cv2.INTER_AREA) for x in (shown, plate)]
+    dull = a.max(axis=-1) < 0.85
+    if dull.mean() < 0.02:
+        dull[:] = True
+    d = np.abs(a - b)[dull]
+    return float(d.mean()), float(np.percentile(d, 95))
+
+
+def check_plate(job):
+    """Compare the plate file with the picture Nuke made of it, and settle "colorspace": "auto"."""
+    check = job["plate_check"]
+    path = job["frames"] % check["frame"]
+    if not os.path.isfile(path):
+        raise JobError("missing frame: %s" % path)
+    plate = _decode_frame(path)
+    size = [plate.shape[1], plate.shape[0]]
+    if job["out_size"] and size != list(job["out_size"]):
+        raise JobError("the plate file is %dx%d but Nuke shows %dx%d (overscan or proxy mode?). Turn off 'full-size "
+                       "mattes' for this shot" % (size[0], size[1], job["out_size"][0], job["out_size"][1]))
+    shown = read_frame(check["image"])
+    if check.get("raw"):                        # log pixels, written as they are: the user has named the camera
+        names = ["srgb"]
+    elif job["colorspace"] != "auto":
+        names = [job["colorspace"]]
+    else:                                       # the usual one for the file type first
+        usual = "linear" if path.lower().endswith(".exr") else "srgb"
+        names = [usual] + [n for n in COLORSPACES if n != usual]
+    scores = [plate_difference(shown, to_srgb(plate, n)) for n in names]
+    best = min(range(len(names)), key=lambda i: scores[i][0])
+    if scores[0][0] <= scores[best][0] + 0.001:  # a near tie, for example a black frame
+        best = 0
+    if scores[best][0] > 0.01 or scores[best][1] > 0.03:
+        raise JobError("the plate file does not look like the plate in Nuke (closest: %s, difference %.3f). Set the Read "
+                       "to raw and choose the camera in 'plate colour', or turn off 'full-size mattes'"
+                       % (names[best], scores[best][0]))
+    if job["colorspace"] == "auto":
+        job["colorspace"] = names[best]
+    log("PLATE matches Nuke, read as %s (difference %.4f)" % (job["colorspace"], scores[best][0]))
+
+
 def preflight(job):
     """Fail early, before the model loads, with a message the user can act on."""
     for f in range(job["first"], job["last"] + 1):
         if not os.path.isfile(job["frames"] % f):
             raise JobError("missing frame: %s" % (job["frames"] % f))
+    if job["plate_check"]:
+        check_plate(job)
     first = read_frame(job["frames"] % job["first"])
     H, W = first.shape[:2]
 

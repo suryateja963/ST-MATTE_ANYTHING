@@ -6,6 +6,7 @@ Gizmo {
  addUserKnob {4 max_size l "process size" t "Short side the network sees. 900 is the practical maximum on an 8 GB GPU." M {480 720 900 1080 full}}
  max_size 900
  addUserKnob {4 plate_colour l "plate colour" t "Leave as read when Nuke shows the plate with normal colours. If the plate looks flat and grey because the pixels are still log encoded (Read set to raw), choose the camera format it was recorded in." M {"as read by Nuke" "ARRI LogC3 (not converted)" "ARRI LogC4 (not converted)" "Sony S-Log3 / S-Gamut3.Cine (not converted)" "Sony S-Log3 / S-Gamut3 (not converted)" "Panasonic V-Log (not converted)" "RED Log3G10 (not converted)"}}
+ addUserKnob {6 full_size l "full-size mattes" t "For plates above HD: the worker reads your plate files itself and writes mattes at the full plate size. Uses more disk space. Edges are only a little better than HD mattes enlarged, so use it when you need full-size files. The src input must come straight from a Read of an EXR, PNG, JPG or TIFF sequence." +STARTLINE}
  addUserKnob {3 warmup}
  warmup 10
  addUserKnob {3 erode l "mask erode"}

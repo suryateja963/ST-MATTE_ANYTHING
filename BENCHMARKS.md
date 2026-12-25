@@ -161,3 +161,15 @@ Average change against the current setting (negative is better), two random seed
 - **Shrinking the mask** by 10 pixels at process size lowers edge SAD by about 6% when the mask is too wide (up to 14%), but can make an accurate mask clearly worse (up to 12% with motion blur). So it is advice in the README, not a default.
 - **Keeping soft mask edges** (the network accepts them) gave no reliable gain: 1.1% better on soft masks, 1.6% worse on wide ones. Not added.
 - Limits: drawn figures, 1080p only, one mask frame. Script: `benchmarks/exp_mask.py`; numbers: `benchmarks/results/mask_1080p.json`.
+
+## Full-size mattes from Nuke
+
+Drawn 4096x2160 shots with a known alpha, 5 frames, process size 900 (`benchmarks/exp_fullsize.py`). "HD" is the matte solved from an HD plate and enlarged to 4K; "full" is solved from the 4K files. Edge SAD (lower is better) and boundary F1 (higher is better):
+
+| Shot | HD | HD + refine edges | full | full + refine edges |
+|---|---|---|---|---|
+| hair | 96.8 / 0.801 | 88.4 / 0.853 | 93.7 / 0.828 | **86.3 / 0.860** |
+| motion blur | 212.5 / 0.202 | **210.9** / 0.217 | 214.5 / 0.221 | 212.9 / **0.232** |
+| dark on dark | 129.2 / 0.581 | **124.1 / 0.614** | 135.0 / 0.582 | 131.2 / 0.590 |
+
+On one private 4096x2312 shot with an artist's matte (3 frames scored, refine edges on): 138.2 / 0.488 at HD, 140.1 / 0.483 at full size. So the option gives full-size files, not visibly better edges.

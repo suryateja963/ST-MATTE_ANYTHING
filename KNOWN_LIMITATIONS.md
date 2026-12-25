@@ -16,7 +16,8 @@ What this plugin does badly, cannot do, or has not been tested on. Numbers and m
 ## Resolution
 
 - The model works at the "process size" (short side, 900 by default in Nuke) and the matte is enlarged to the output size. 1440 gave no overall gain, used 7.8 GB and was about 10 times slower.
-- **From Nuke, plates are limited to HD** (1920x1080), so that it works in Nuke Non-commercial. For mattes at full plate size, use the command line tool.
+- **From Nuke, plates above HD are solved at HD** (1920x1080) unless you tick "full-size mattes". That option needs the plate to come straight from a Read of an EXR, PNG, JPG or TIFF sequence, in a colour format the worker knows; grades, retimes and other nodes in between are refused. Nuke Non-commercial still renders at most HD, but the full-size EXR mattes are in the cache folder.
+- **Full-size mattes are not much more detailed.** The model works at the process size either way. In tests at 4K the edges were between about 2% better and 6% worse than an HD matte with "refine edges", enlarged.
 
 ## Colour
 

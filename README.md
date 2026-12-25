@@ -55,6 +55,8 @@ nuke.pluginAddPath("<your path>/ST-MATTE_ANYTHING/nuke")
 2. Go to a frame where the mask is good and press **add mask frame**. Add more frames to correct the matte.
 3. Press **solve**. The mattes load when it finishes, or press **load result**.
 
+For a plate above HD, tick **full-size mattes** to get mattes at the plate's own size. The plate must come straight from a Read node. Edge quality is about the same as an enlarged HD matte.
+
 The alpha holds everyone (the people's mattes added together, at most 1), and `matte.<name>` holds each person.
 
 ## Use it without Nuke
