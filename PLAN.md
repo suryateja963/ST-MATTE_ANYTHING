@@ -64,7 +64,7 @@ Command line tool --> same job folders and queue, no Nuke needed
 - Masks are data: written and read raw, with no colour conversion.
 
 ### Mattes
-One EXR per frame, 16-bit half float, written with `OpenEXR` (pinned in `requirements.txt`). Channels: `matte.<name>` for each person, and `A` as the combined alpha (the maximum of all people). One Read node loads it raw.
+One EXR per frame, 16-bit half float, written with `OpenEXR` (pinned in `requirements.txt`). Channels: `matte.<name>` for each person, and `A` as the combined alpha (all people added together, at most 1; it was the maximum before step 19). One Read node loads it raw.
 
 ### Sizes
 | Stage | Size |
@@ -348,3 +348,8 @@ One private 4K plate (LogC3 EXR, one person), 16 frames per run, on the RTX 5060
 - [x] `tests/doctor_test.py`, 15 of 15: a healthy copy, 13 broken set-ups made in a temporary folder (each must give exactly the right message, with a fix), and a real run. A first version of the batch file called the wrong `find` when started from Git Bash; fixed.
 - [x] `UNINSTALL.md`, `KNOWN_LIMITATIONS.md`, `LICENSE_INVENTORY.md`. The README's link to the MatAnyone2 licence was dead and is fixed.
 - [x] `install_windows.bat` can be run again to update: it keeps a `venv` that works. Before, it stopped with "a virtual environment already exists" when Python came from uv. Checked for the venv step only, in a throwaway folder; not a full second install.
+
+### 19. No line between people who touch
+- [x] The combined alpha `A` is now the people's mattes added together, at most 1. It was the larger of the two, which left a half-transparent line where two people touch, because each edge pixel is only partly covered by each person. `matte.<name>` channels are unchanged, and so is `A` wherever only one person is present. The watermark is put on after adding, so it is not doubled.
+- [x] Checked on two real shots (private). See-through pixels in the contact area, old and new: 20.5% to 0.4%, 38.8% to 4.7% and 49.5% to 44.1% on frames of one shot; 3.1% to 0.7%, 11.5% to 8.8% and 8.4% to 3.0% on the other. The frames that barely improve have a fast, blurred hand at the contact: the two mattes themselves stop short of each other. Not solved.
+- [x] Tests: worker 48 of 48, quality 6 of 6 with unchanged scores, batch, smoke, queue, doctor, ONNX, node and button tests pass.

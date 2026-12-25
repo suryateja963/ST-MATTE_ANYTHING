@@ -373,6 +373,14 @@ def write_png16(path, values):
     commit(tmp, path)
 
 
+def combine(mattes):
+    """The alpha that holds everyone: the people's mattes added together, never above 1.
+
+    Where two people touch, the edge pixels are part one person and part the other. Taking the larger of
+    the two would leave a half-transparent line between them."""
+    return np.minimum(np.sum(np.stack(mattes), axis=0), 1.0)
+
+
 def write_exr(path, channels, credit=None):
     tmp = path[:-4] + ".tmp.exr"
     header = {"compression": OpenEXR.ZIP_COMPRESSION, "type": OpenEXR.scanlineimage,
@@ -649,17 +657,19 @@ def solve(job, masks, size, internal, out_size, out_dir, work_dir):
             plate = plates.next()
             with prof("refine edges"):
                 mattes = [ma2_refine.refine_edges(plate, m) for m in mattes]
+        everyone = combine(mattes)
         doubt = ma2_refine.uncertainty(mattes) if job["uncertainty"] and as_exr else []
         if preview_dir:
-            shown = ma2_watermark.preview_image(np.max(np.stack(mattes), axis=0), stamp)
+            shown = ma2_watermark.preview_image(everyone, stamp)
             name = os.path.join(preview_dir, "preview." + os.path.basename(job["out"] % f).split(".", 1)[1].rsplit(".", 1)[0] + ".png")
             if not cv2.imwrite(name, shown):
                 raise JobError("could not write %s (disk full?)" % name)
         if wm and wm["on_matte"]:
             mattes = [ma2_watermark.apply_to_matte(m, stamp) for m in mattes]
+            everyone = ma2_watermark.apply_to_matte(everyone, stamp)  # after adding, or the mark would count twice
         if as_exr:
             channels = {"matte.%s" % p["name"]: m for p, m in zip(people, mattes)}
-            channels["A"] = np.max(np.stack(mattes), axis=0)
+            channels["A"] = everyone
             channels.update({"uncertainty.%s" % p["name"]: u for p, u in zip(people, doubt)})
             with prof("EXR write"):
                 write_exr(job["out"] % f, channels, credit)

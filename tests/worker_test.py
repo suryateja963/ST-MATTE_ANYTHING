@@ -121,7 +121,26 @@ def test_two_people(folder):
         check("two people: %s overlaps their mask (IoU >= 0.9)" % name, score >= 0.9, "%.3f" % score)
     check("two people: each matte stays on its own side",
           c["matte.anna"][:, width:].mean() < 0.005 and c["matte.ben"][:, :width].mean() < 0.005)
-    check("two people: A is the maximum of both", np.allclose(c["A"], np.maximum(c["matte.anna"], c["matte.ben"])))
+    check("two people: A is both added together, at most 1",
+          np.allclose(c["A"], np.minimum(c["matte.anna"] + c["matte.ben"], 1), atol=2e-3))
+    r = run(folder, {"frames": "src/src.%04d.png", "first": 1001, "last": 1002, "out": "marked/matte.%04d.exr",
+                     "people": [{"name": "anna", "masks": {"1001": "anna.png"}},
+                                {"name": "ben", "masks": {"1001": "ben.png"}}],
+                     "watermark": {"text": "TEST MARK", "on_matte": True}})
+    if r.returncode != 0:
+        return check("two people: watermarked solve", False, r.stdout[-800:])
+    m = channels(folder + "/marked/matte.1001.exr")
+    empty = np.maximum(c["matte.anna"], c["matte.ben"]) == 0
+    mark = empty & (m["matte.anna"] > 0.1)
+    check("two people: the watermark is not doubled in A",
+          mark.any() and np.allclose(m["A"][mark], m["matte.anna"][mark], atol=2e-3), "%d pixels" % mark.sum())
+
+
+def test_combine():
+    ramp = np.linspace(0, 1, 11, dtype=np.float32)[None]      # one person fades out as the other fades in
+    check("combine: no gap where two people touch", np.allclose(ma2_worker.combine([ramp, 1 - ramp]), 1))
+    check("combine: never above 1", ma2_worker.combine([ramp, ramp, ramp]).max() == 1)
+    check("combine: one person is unchanged", np.array_equal(ma2_worker.combine([ramp]), ramp))
 
 
 def test_correction_masks(folder):
@@ -346,6 +365,7 @@ def main():
         test_planning()
         test_colour()
         test_checksum()
+        test_combine()
     with tempfile.TemporaryDirectory() as root:
         tests = (test_two_people, test_correction_masks, test_exr_input, test_failures,
                  test_skip_empty_masks, test_cancel, test_watermark,

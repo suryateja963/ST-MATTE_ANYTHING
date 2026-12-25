@@ -7,6 +7,7 @@ What this plugin does badly, cannot do, or has not been tested on. Numbers and m
 - **Hair:** dense hair comes out close to solid and fine loose strands are mostly lost. "refine edges" helps a little.
 - **Sheer cloth and glass** are the weakest cases. The model treats them as solid or as background, and it is confident when it is wrong.
 - **People who cross each other** can be mixed up: in the drawn crossing test the two mattes swapped for some frames. Each person is solved separately and does not know about the others. Add mask frames before and after the crossing.
+- **Where two people touch**, the alpha can keep a faint see-through line if a fast, blurred limb is at the contact, because both mattes stop short of the shared edge. At slower contacts the line is almost gone.
 - **Heavy motion blur** has high edge error, and "keep mask outline" makes it slightly worse.
 - **Grain with JPEG damage:** "refine edges" can make the edge slightly worse.
 - **The uncertainty channel cannot see confident mistakes.** A dark area does not prove the matte is right.
