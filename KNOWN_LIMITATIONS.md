@@ -1,6 +1,6 @@
 # Known limitations
 
-What this plugin does badly, cannot do, or has not been tested on. Numbers and methods are in [BENCHMARKS.md](BENCHMARKS.md). Quality was measured on drawn figures with a known true alpha, not on real people, so real shots can be better or worse.
+What this plugin does badly, cannot do, or has not been tested on. Numbers and methods are in [BENCHMARKS.md](BENCHMARKS.md). Most quality numbers come from drawn figures with a known true alpha. Seven real shots were also checked, against approximate references, so your shots can be better or worse.
 
 ## Matte quality
 
@@ -36,7 +36,7 @@ What this plugin does badly, cannot do, or has not been tested on. Numbers and m
 ## Not tested yet
 
 - Pressing the buttons by hand (they are tested by script).
-- Real shots with overlapping people, or with a person who leaves and returns.
+- A real shot with a person who leaves and returns. (Overlapping people were tested on two real shots only.)
 
 ## Use
 
